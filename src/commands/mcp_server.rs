@@ -22,7 +22,7 @@ fn all_tools() -> Vec<serde_json::Value> {
         mcp_tool(
             "find",
             "Locate a symbol by name: file, line range, signature. Use instead of grepping for a definition",
-            json!({"name": s("symbol name (exact, then substring; case-insensitive) — comma-separate several"), "kind": s("filter: fn, struct, class, method, …"), "path": s("only symbols in files under this prefix (file or directory)"), "limit": {"type": "integer", "description": "max results (default 25)"}}),
+            json!({"name": s("symbol name (exact, then substring, else closest names; case-insensitive) — comma-separate several"), "kind": s("filter: fn, struct, class, method, …"), "path": s("only symbols in files under this prefix (file or directory)"), "limit": {"type": "integer", "description": "max results (default 25)"}}),
             &["name"],
             read_only("Find symbol"),
         ),

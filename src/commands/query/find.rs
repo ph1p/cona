@@ -1,7 +1,7 @@
 //! `find`: exact / LIKE / fuzzy symbol lookup.
 
 use crate::commands::{
-    clip, fuzzy_symbols, jout, rewalk_if_vanished, PathFilter, LIMIT_TRAILER, STALE_NOTE,
+    clip, closest_rows, jout, rewalk_if_vanished, Closest, PathFilter, LIMIT_TRAILER, STALE_NOTE,
 };
 use anyhow::Result;
 use rusqlite::Connection;
@@ -170,35 +170,52 @@ fn find_files(
     Ok(Some((out, 0)))
 }
 
-/// Fallback when exact + LIKE found nothing: rank every symbol by fuzzy
-/// score and show the closest few, so a half-remembered name still lands.
+/// Fallback when exact + LIKE found nothing: the shared miss ranking
+/// (`closest_rows`), so a half-remembered name still lands — fuzzy name hits
+/// with their full row, word-overlap hits with the field they matched in.
 pub fn cmd_find_fuzzy(
     conn: &Connection,
     name: &str,
     kind: Option<&str>,
     json: bool,
 ) -> Result<(String, i64)> {
-    let scored = fuzzy_symbols(conn, name, kind, 10)?;
-    if scored.is_empty() {
+    let root = crate::db::project_root().ok();
+    let rows = closest_rows(
+        conn,
+        Some(name),
+        root.as_deref().map(|r| (r, name)),
+        kind,
+        10,
+    );
+    if rows.is_empty() {
         return Ok((format!("no match for '{name}'\n"), 0));
     }
     let baseline = 0; // same as cmd_find: the follow-up show earns the saving
     if json {
-        let items: Vec<_> = scored
+        let items: Vec<_> = rows
             .iter()
-            .map(|h| {
-                serde_json::json!({"file": h.path, "kind": h.kind, "symbol": h.qualified,
-                    "start": h.start, "end": h.end, "sig": h.sig, "fuzzy": true})
+            .map(|row| match row {
+                Closest::Fuzzy(h) => serde_json::json!({"file": h.path, "kind": h.kind,
+                    "symbol": h.qualified, "start": h.start, "end": h.end, "sig": h.sig,
+                    "fuzzy": true}),
+                Closest::Lexical { qualified, at, why } => {
+                    let (file, start) = at.rsplit_once(':').unwrap_or((at, ""));
+                    serde_json::json!({"file": file, "symbol": qualified,
+                        "start": start.parse::<i64>().ok(), "lexical": why})
+                }
             })
             .collect();
         return jout(&items, baseline);
     }
     let mut out = format!("no exact match for '{name}' — closest:\n");
-    for h in scored {
-        out.push_str(&format!(
-            "{} {}  {}:{}-{}  {}\n",
-            h.kind, h.qualified, h.path, h.start, h.end, h.sig
-        ));
+    for row in rows {
+        out.push_str(&match row {
+            Closest::Fuzzy(h) => format!(
+                "{} {}  {}:{}-{}  {}\n",
+                h.kind, h.qualified, h.path, h.start, h.end, h.sig
+            ),
+            Closest::Lexical { qualified, at, why } => format!("{qualified}  {at}  ({why})\n"),
+        });
     }
     Ok((out, baseline))
 }

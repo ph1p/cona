@@ -138,7 +138,8 @@ pub fn cmd_search(
     path: Option<&str>,
     json_output: bool,
 ) -> Result<(String, i64)> {
-    let (mut hits, mut truncated) = scan(conn, root, query, limit, path, true)?;
+    let q = weighted_query(conn, query)?;
+    let (mut hits, mut truncated) = scan(conn, root, query, &q, limit, path, true)?;
     // Keep selectors intact (truncating them makes the next show unusable).
     // Bound their aggregate size instead; fixed allowances cover escaped
     // excerpts/signatures/reasons and JSON keys, including control characters.
@@ -228,8 +229,25 @@ pub fn lexical_closest(
     query: &str,
     limit: usize,
 ) -> Vec<(String, String, String)> {
-    let Ok((hits, _)) = scan(conn, root, query, limit, None, false) else {
+    let Ok(q) = weighted_query(conn, query) else {
         return Vec::new();
+    };
+    // An identifier pays coverage by field (`Query::is_ident`): a symbol
+    // NAMED after its words outranks body hits, so when names alone fill the
+    // rows, skip reading every file that mentions a common word (`load`,
+    // `file`: thousands on a large repo — ~1s → ~0.2s on 114k symbols).
+    let named = if q.is_ident() {
+        name_pass(conn, &q, limit).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let hits = if named.len() >= limit {
+        named
+    } else {
+        match scan(conn, root, query, &q, limit, None, false) {
+            Ok((hits, _)) => hits,
+            Err(_) => return Vec::new(),
+        }
     };
     hits.into_iter()
         // The first reason is the strongest field (name, then signature, docs,
@@ -280,10 +298,64 @@ fn line_owners(symbols: &[Symbol], lines: usize) -> Vec<Option<usize>> {
 /// Rank every indexed symbol under `path` against `query`. `strict` refuses
 /// a file that changed since indexing and builds display evidence; otherwise
 /// such a file is skipped and hits carry only symbol + score.
+/// Score every symbol on its name and signature alone — index only, no file
+/// reads. The fast tier of `lexical_closest`.
+fn name_pass(conn: &Connection, q: &search::Query, limit: usize) -> Result<Vec<Hit>> {
+    let mut hits = TopHits::new(limit);
+    let mut stmt = conn.prepare(
+        "SELECT f.path,s.name,s.qualified,s.kind,s.start_line,s.end_line,s.signature
+         FROM symbols s JOIN files f ON f.id=s.file_id
+         ORDER BY f.path,s.start_line,s.end_line,s.qualified",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            Symbol {
+                name: r.get(1)?,
+                qualified: r.get(2)?,
+                kind: r.get(3)?,
+                start: r.get::<_, u32>(4)? as usize,
+                end: r.get::<_, u32>(5)? as usize,
+                sig: r.get(6)?,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (file, sym) = row?;
+        if !(q.needles.any(&sym.qualified) || q.needles.any(&sym.sig)) {
+            continue;
+        }
+        let fields = search::Fields {
+            name: &sym.name,
+            qualified: &sym.qualified,
+            signature: &sym.sig,
+            docs: "",
+            body: "",
+        };
+        let Some(matched) = search::score(q, &fields) else {
+            continue;
+        };
+        if let Some(ordinal) = hits.consider(matched.score, &file, &sym) {
+            hits.push(Hit {
+                line: sym.start,
+                file,
+                selector: String::new(),
+                symbol: sym,
+                matched,
+                excerpt: String::new(),
+                lengths: Rc::new(Vec::new()),
+                ordinal,
+            });
+        }
+    }
+    Ok(hits.finish().0)
+}
+
 fn scan(
     conn: &Connection,
     root: &Path,
     query: &str,
+    q: &search::Query,
     limit: usize,
     path: Option<&str>,
     strict: bool,
@@ -293,7 +365,6 @@ fn scan(
     if query.trim().is_empty() {
         return Ok(hits.finish());
     }
-    let q = weighted_query(conn, query)?;
     let pf = PathFilter::new(root, path);
     let mut stmt = conn.prepare("SELECT path, mtime, size FROM files ORDER BY path")?;
     let files = stmt
@@ -400,7 +471,7 @@ fn scan(
                 .collect();
             let body = owned.iter().map(|(_, l)| *l).collect::<Vec<_>>().join("\n");
             let Some(matched) = search::score(
-                &q,
+                q,
                 &search::Fields {
                     name: &sym.name,
                     qualified: &sym.qualified,

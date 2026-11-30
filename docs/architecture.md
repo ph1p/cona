@@ -317,12 +317,23 @@ src/search.rs    Pure lexical behavior ranking: Unicode alphanumeric tokens spli
                  /its source span) and fields it rejects are skipped before word
                  sets are built (every token is a lowercase run of its text, so
                  the skip is exact) — the scan's main cost.
-                 MISSES: `commands::closest_symbols(name, words)` is the ONE
-                 answer for show/refs/grep misses — fuzzy rows for a name, then
-                 lexical rows (`query::lexical_closest`, non-strict scan: stale
-                 files skipped, no excerpt work) sharing its words, deduped,
-                 rows `qualified  path:start[  (reason)]`. show passes no root
-                 (fuzzy only); grep runs it index-wide only (not under --path /
+                 MISSES: `commands::closest_rows(name, words)` is the ONE
+                 ranking for show/refs/grep/find misses — fuzzy hits that
+                 CONTAIN the name, then lexical rows (`query::lexical_closest`,
+                 non-strict scan: stale files skipped, no excerpt work) sharing
+                 its words, then the remaining fuzzy (bare subsequence) hits —
+                 on a 100k-symbol index a subsequence threads through any long
+                 name, so it only fills leftover slots. Deduped by location.
+                 `closest_symbols` renders `qualified  path:start[  (reason)]`;
+                 `find` renders fuzzy hits as its full row. An identifier query
+                 (no whitespace, `Query.ident`) pays coverage by the field a
+                 term hit, so a body naming every word of a guessed name does
+                 not outrank a symbol named after two; prose keeps flat
+                 coverage. Hence `lexical_closest` tries a `name_pass` first
+                 for an identifier (names + signatures straight from the
+                 index, no file reads) and scans bodies only when names fill
+                 fewer than the asked rows — common words (`load`, `file`) hit
+                 thousands of files on a large repo (~1s → ~0.3s, aseprite). grep runs it index-wide only (not under --path /
                  --include-deps), with `guess_terms` (grep.rs, over
                  `regex_fragments`, shared with `regexish_literal`) turning a
                  non-name pattern (`fn rel_\|fn to_rel`) into words — ~40% of

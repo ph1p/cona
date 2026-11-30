@@ -1097,6 +1097,72 @@ pub(crate) fn fuzzy_symbols(
 /// share `words` (lexical; needs the root to read sources, skipped under a
 /// kind filter). One helper so show/refs/grep misses answer alike; `learn`
 /// keeps a bare `fuzzy::rank` because it needs the name itself, not a row.
+/// One "did you mean" row: a fuzzy name hit (full symbol row) or a lexical
+/// word-overlap hit (`path:start` + the field it matched in).
+pub(crate) enum Closest {
+    Fuzzy(FuzzyHit),
+    Lexical {
+        qualified: String,
+        at: String,
+        why: String,
+    },
+}
+
+impl Closest {
+    fn at(&self) -> String {
+        match self {
+            Closest::Fuzzy(h) => format!("{}:{}", h.path, h.start),
+            Closest::Lexical { at, .. } => at.clone(),
+        }
+    }
+}
+
+/// THE miss ranking (show/refs/grep/find): fuzzy hits that contain `name`,
+/// then lexical hits for `words`, then the remaining fuzzy hits — at most `n`,
+/// deduped by location.
+pub(crate) fn closest_rows(
+    conn: &Connection,
+    name: Option<&str>,
+    words: Option<(&Path, &str)>,
+    kind: Option<&str>,
+    n: usize,
+) -> Vec<Closest> {
+    let mut rows: Vec<Closest> = Vec::new();
+    let push = |rows: &mut Vec<Closest>, row: Closest| {
+        let at = row.at();
+        if rows.len() < n && !rows.iter().any(|r| r.at() == at) {
+            rows.push(row);
+        }
+    };
+    let name = name.filter(|s| !s.trim().is_empty());
+    let fuzzy = name
+        .and_then(|name| fuzzy_symbols(conn, name, kind, n).ok())
+        .unwrap_or_default();
+    // A fuzzy hit that CONTAINS the name (`renderCel` → `renderCelFast`) beats
+    // word overlap; a bare subsequence (`loadPaletteFile` threading through
+    // `LoadPaletteCommand::onGetFriendlyName`) is noise on a large index and
+    // only fills the slots word overlap left empty.
+    let lower = name.map(str::to_lowercase).unwrap_or_default();
+    let (strong, weak): (Vec<_>, Vec<_>) = fuzzy
+        .into_iter()
+        .partition(|h| h.qualified.to_lowercase().contains(&lower));
+    for h in strong {
+        push(&mut rows, Closest::Fuzzy(h));
+    }
+    if let Some((root, words)) =
+        words.filter(|(_, w)| kind.is_none() && rows.len() < n && !w.trim().is_empty())
+    {
+        for (qualified, at, why) in query::lexical_closest(conn, root, words, n) {
+            push(&mut rows, Closest::Lexical { qualified, at, why });
+        }
+    }
+    for h in weak {
+        push(&mut rows, Closest::Fuzzy(h));
+    }
+    rows
+}
+
+/// `closest_rows` as compact `qualified  path:start[  (why)]` lines.
 pub(crate) fn closest_symbols(
     conn: &Connection,
     name: Option<&str>,
@@ -1104,30 +1170,11 @@ pub(crate) fn closest_symbols(
     kind: Option<&str>,
     n: usize,
 ) -> Vec<String> {
-    let mut rows: Vec<(String, String, Option<String>)> = Vec::new();
-    for h in name
-        .filter(|s| !s.trim().is_empty())
-        .and_then(|name| fuzzy_symbols(conn, name, kind, n).ok())
-        .unwrap_or_default()
-    {
-        rows.push((h.qualified, format!("{}:{}", h.path, h.start), None));
-    }
-    if let Some((root, words)) =
-        words.filter(|(_, w)| kind.is_none() && rows.len() < n && !w.trim().is_empty())
-    {
-        for (qualified, at, why) in query::lexical_closest(conn, root, words, n) {
-            if rows.len() == n {
-                break;
-            }
-            if !rows.iter().any(|r| r.1 == at) {
-                rows.push((qualified, at, Some(why)));
-            }
-        }
-    }
-    rows.into_iter()
-        .map(|(q, at, why)| match why {
-            Some(why) => format!("{q}  {at}  ({why})"),
-            None => format!("{q}  {at}"),
+    closest_rows(conn, name, words, kind, n)
+        .into_iter()
+        .map(|row| match row {
+            Closest::Fuzzy(h) => format!("{}  {}:{}", h.qualified, h.path, h.start),
+            Closest::Lexical { qualified, at, why } => format!("{qualified}  {at}  ({why})"),
         })
         .collect()
 }
@@ -1159,11 +1206,18 @@ fn miss_error(conn: &Connection, symbol: &str, kind: Option<&str>) -> anyhow::Er
             );
         }
     }
+    let root = crate::db::project_root().ok();
     let closest = |name: &str| -> Vec<String> {
-        closest_symbols(conn, Some(name), None, kind, 3)
-            .into_iter()
-            .map(|row| format!("  {row}"))
-            .collect()
+        closest_symbols(
+            conn,
+            Some(name),
+            root.as_deref().map(|r| (r, name)),
+            kind,
+            3,
+        )
+        .into_iter()
+        .map(|row| format!("  {row}"))
+        .collect()
     };
     let mut near = closest(symbol);
     if near.is_empty() {

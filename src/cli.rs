@@ -650,7 +650,11 @@ pub enum Nav {
     Tree(TreeArgs),
     /// All symbols of one file, with line ranges
     Outline(OutlineArgs),
-    /// Find symbols by name (exact match first, then substring)
+    /// Find symbols by name (exact, then substring, else closest names)
+    ///
+    /// A miss lists close names and symbols sharing the name's words
+    /// (`loadPaletteFile` → `load_palette`). Know only what the code does,
+    /// not its name? Use `search`.
     Find(FindArgs),
     /// Discover implementations by words in names, signatures, docs and bodies
     Search(SearchArgs),

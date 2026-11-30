@@ -139,6 +139,9 @@ pub struct Query {
     pub needles: Needles,
     /// Percent weight per term (absent = 100), from `with_rarity`.
     rarity: BTreeMap<String, usize>,
+    /// One identifier (`configureUartBaud`), not prose: it names a symbol,
+    /// so coverage pays by the field a term was found in.
+    ident: bool,
 }
 
 /// Below this many symbols a word's frequency says little: every term keeps
@@ -154,11 +157,17 @@ impl Query {
             needles: Needles::new(query, &terms),
             terms,
             rarity: BTreeMap::new(),
+            ident: !query.is_empty() && !query.contains(char::is_whitespace),
         }
     }
 
     pub fn is_empty(&self) -> bool {
         self.lower.is_empty()
+    }
+
+    /// One identifier, not prose — see `ident`.
+    pub fn is_ident(&self) -> bool {
+        self.ident
     }
 
     /// Down-weight terms found in many symbol names (`get`, `can` — which
@@ -201,7 +210,8 @@ pub fn score(q: &Query, fields: &Fields<'_>) -> Option<Match> {
     } else {
         vec![]
     };
-    let mut covered: BTreeSet<&String> = BTreeSet::new();
+    // term → weight of the strongest field that covered it
+    let mut covered: BTreeMap<&String, usize> = BTreeMap::new();
     for (label, weight, text) in [
         ("name", 80, fields.name),
         ("signature", 30, fields.signature),
@@ -224,7 +234,10 @@ pub fn score(q: &Query, fields: &Fields<'_>) -> Option<Match> {
                     .iter()
                     .map(|t| q.weight(t, weight / 2))
                     .sum::<usize>();
-            covered.extend(matched.iter().chain(&prefixed));
+            for t in matched.iter().chain(&prefixed) {
+                let best = covered.entry(*t).or_insert(weight);
+                *best = (*best).max(weight);
+            }
             let shown: Vec<String> = matched
                 .iter()
                 .map(|t| t.to_string())
@@ -236,9 +249,18 @@ pub fn score(q: &Query, fields: &Fields<'_>) -> Option<Match> {
     if score == 0 {
         return None;
     }
-    score += covered.iter().map(|t| q.weight(t, 200)).sum::<usize>();
+    // Prose ("retry timeout") describes behavior: covering every word in a
+    // body is the point. An identifier names a symbol: a long body mentions
+    // every word of a guessed name (`configureUartBaud` → a 300-line
+    // `__init__`) and must not outrank a symbol NAMED after two of them, so
+    // there coverage pays by the field a term was found in.
+    let field = |w: usize| if q.ident { w } else { 80 };
+    score += covered
+        .iter()
+        .map(|(t, w)| q.weight(t, 200 * field(*w) / 80))
+        .sum::<usize>();
     if !q.terms.is_empty() && covered.len() == q.terms.len() {
-        score += 500;
+        score += 500 * field(covered.values().copied().min().unwrap_or(0)) / 80;
     }
     Some(Match { score, reasons })
 }
@@ -303,6 +325,11 @@ mod tests {
             rank("cache", "cacheResult", "", "") > rank("cache", "worker", "", "cache cache cache")
         );
         assert!(rank("retry", "worker", "retry", "") > rank("retry", "worker", "", "retry"));
+        // an identifier names a symbol: a name match beats a body covering it all
+        assert!(
+            rank("configureUartBaud", "UART_BAUD", "", "")
+                > rank("configureUartBaud", "init", "", "configure uart baud")
+        );
     }
 
     #[test]

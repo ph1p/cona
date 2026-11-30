@@ -189,14 +189,17 @@ fn first_symbol(value: &Value) -> &str {
 }
 
 #[test]
-fn fixture_baseline_name_lookup_does_not_discover_undocumented_behavior() {
+fn fixture_find_miss_falls_back_to_body_words() {
     let fixture = Fixture::new();
-    // Characterize the old name-only discovery limitation without a failing
-    // acceptance test: the implementation's name says nothing about its body.
     let found: Value = serde_json::from_str(&fixture.ok(&["--json", "find", "reconcile"])).unwrap();
     assert!(found.to_string().contains("reconcile"));
-    let missed = fixture.ok(&["find", "sort_unstable dedup"]);
-    assert!(!missed.contains("src/engine.rs"), "{missed}");
+    // The name says nothing about the body: a fuzzy name match cannot land
+    // here, the shared miss ranking's word overlap does.
+    let closest = fixture.ok(&["find", "sort_unstable dedup"]);
+    assert!(
+        closest.contains("reconcile  src/engine.rs:1  (body: dedup, sort, unstable)"),
+        "{closest}"
+    );
 }
 
 #[test]
