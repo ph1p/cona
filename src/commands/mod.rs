@@ -1091,6 +1091,47 @@ pub(crate) fn fuzzy_symbols(
 /// The error for a lookup with no candidates. Built only here, on the
 /// user-facing path: `locate_candidates` callers that just probe (SessionStart
 /// hints, `note` dangling checks) must not pay a full fuzzy scan per miss.
+/// The symbols nearest a lookup that found nothing, as display rows
+/// (`qualified  path:start`, plus `  (reason)` for a lexical row), best first:
+/// typo-tolerant matches for `name`, then symbols whose names, docs or bodies
+/// share `words` (lexical; needs the root to read sources, skipped under a
+/// kind filter). One helper so show/refs/grep misses answer alike; `learn`
+/// keeps a bare `fuzzy::rank` because it needs the name itself, not a row.
+pub(crate) fn closest_symbols(
+    conn: &Connection,
+    name: Option<&str>,
+    words: Option<(&Path, &str)>,
+    kind: Option<&str>,
+    n: usize,
+) -> Vec<String> {
+    let mut rows: Vec<(String, String, Option<String>)> = Vec::new();
+    for h in name
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|name| fuzzy_symbols(conn, name, kind, n).ok())
+        .unwrap_or_default()
+    {
+        rows.push((h.qualified, format!("{}:{}", h.path, h.start), None));
+    }
+    if let Some((root, words)) =
+        words.filter(|(_, w)| kind.is_none() && rows.len() < n && !w.trim().is_empty())
+    {
+        for (qualified, at, why) in query::lexical_closest(conn, root, words, n) {
+            if rows.len() == n {
+                break;
+            }
+            if !rows.iter().any(|r| r.1 == at) {
+                rows.push((qualified, at, Some(why)));
+            }
+        }
+    }
+    rows.into_iter()
+        .map(|(q, at, why)| match why {
+            Some(why) => format!("{q}  {at}  ({why})"),
+            None => format!("{q}  {at}"),
+        })
+        .collect()
+}
+
 fn miss_error(conn: &Connection, symbol: &str, kind: Option<&str>) -> anyhow::Error {
     let hint = kind
         .map(|k| format!(" with kind '{k}'"))
@@ -1119,10 +1160,9 @@ fn miss_error(conn: &Connection, symbol: &str, kind: Option<&str>) -> anyhow::Er
         }
     }
     let closest = |name: &str| -> Vec<String> {
-        fuzzy_symbols(conn, name, kind, 3)
-            .unwrap_or_default()
-            .iter()
-            .map(|h| format!("  {}  {}:{}", h.qualified, h.path, h.start))
+        closest_symbols(conn, Some(name), None, kind, 3)
+            .into_iter()
+            .map(|row| format!("  {row}"))
             .collect()
     };
     let mut near = closest(symbol);

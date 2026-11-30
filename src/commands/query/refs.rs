@@ -232,7 +232,16 @@ pub fn cmd_refs(
             Some(pf) => format!(
                 "no references to '{name}' under '{pf}' — try without --path, or `cona find {name}`\n"
             ),
-            None => format!("no references to '{name}' — try `cona find {name}` or `cona grep {name}`\n"),
+            None => {
+                let near =
+                    crate::commands::closest_symbols(conn, Some(name), Some((root, name)), None, crate::commands::defaults::GREP_CLOSEST);
+                if near.is_empty() {
+                    format!("no references to '{name}' — try `cona find {name}` or `cona grep {name}`\n")
+                } else {
+                    let rows: String = near.iter().map(|r| format!("  {r}\n")).collect();
+                    format!("no references to '{name}' — closest symbols:\n{rows}")
+                }
+            }
         });
     }
     Ok((out, baseline))

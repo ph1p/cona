@@ -295,29 +295,42 @@ src/entries.rs   Pure heuristics for entries/tests: entry_class (main/api/test),
                  is_generated_path (codegen/minified/lockfiles — grep folds
                  them into a `note:`, dead skips them)
 src/search.rs    Pure lexical behavior ranking: Unicode alphanumeric tokens split
-                 snake/camel/acronym boundaries; query stopwords removed except
+                 snake/camel/acronym boundaries; query stopwords (English glue
+                 + declaration keywords fn/func/struct/…) removed except
                  whole-query exact names. Presence weights name/signature/docs/
                  body = 80/30/20/10, distinct-term coverage bonus 200 each +
                  500 for all terms, exact-name bonus 100000. A query word of
                  3+ chars also matches as a word PREFIX at half weight
-                 (`rel` → `relative`: agents abbreviate guessed names). No
-                 term frequency, stemming, synonyms or semantic identity —
-                 embeddings were weighed and rejected (model size, index
-                 time, no reliable "none"); lexical evidence first.
-                 Query terms cap at32. `Needles` = one case-insensitive regex
-                 over all query words: files and fields it rejects are skipped
-                 before word sets are built (every token is a lowercase run of
-                 its text, so the skip is exact) — the scan's main cost.
-                 `guess_terms` turns a MISSED grep (`fn rel_\|fn to_rel`) into
-                 a query: regex syntax, declaration keywords (fn/func/…) and
-                 generic verbs (get/set/can/…) dropped. grep's no_matches runs
-                 it index-wide (not under --path / --include-deps) via
-                 `closest_symbols` (fail-open, stale files skipped) and lists
-                 ≤`GREP_CLOSEST` selectors with their strongest field — ~40%
-                 of empty greps were multi-name guesses, and `search` itself
-                 had no recorded use.
-                 query/search.rs reads indexed files once each after freshness
-                 checks, assigns nested body lines to the smallest symbol span,
+                 (`rel` → `relative`: agents abbreviate guessed names). Term
+                 RARITY scales a term's field + coverage weight: substring
+                 count over all symbol names (`LIKE`, so `can` counts `canvas`),
+                 full weight at ≤1 in 500 names, floor 10%, off below 200
+                 symbols (small repos/tests rank unweighted) — replaces a
+                 hand-kept generic-verb list. No in-field term frequency,
+                 stemming, synonyms or semantic identity — embeddings were
+                 weighed and rejected (model size, index time, no reliable
+                 "none"); lexical evidence first.
+                 Query terms cap at32. `Query` is parsed once per scan
+                 (lowercased query, terms, needles, rarity). `Needles` = one
+                 case-insensitive regex over all query words (`any_of`, shared
+                 with grep's `a\|b` literal branches): files, symbols (name/sig
+                 /its source span) and fields it rejects are skipped before word
+                 sets are built (every token is a lowercase run of its text, so
+                 the skip is exact) — the scan's main cost.
+                 MISSES: `commands::closest_symbols(name, words)` is the ONE
+                 answer for show/refs/grep misses — fuzzy rows for a name, then
+                 lexical rows (`query::lexical_closest`, non-strict scan: stale
+                 files skipped, no excerpt work) sharing its words, deduped,
+                 rows `qualified  path:start[  (reason)]`. show passes no root
+                 (fuzzy only); grep runs it index-wide only (not under --path /
+                 --include-deps), with `guess_terms` (grep.rs, over
+                 `regex_fragments`, shared with `regexish_literal`) turning a
+                 non-name pattern (`fn rel_\|fn to_rel`) into words — ~40% of
+                 empty greps were multi-name guesses. `learn` keeps a bare
+                 `fuzzy::rank` (needs the name, not a row).
+                 query/search.rs stats + reads + prefilters indexed files in
+                 parallel (one stat vs the stored mtime/size; a mismatch
+                 reindexes), assigns nested body lines to the smallest symbol span,
                  and reads up to24 contiguous leading comment lines as docs
                  (heuristic). Stable ties use file/start/qualified/end, then
                  encounter order for identical keys. A worst-first heap retains

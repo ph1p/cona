@@ -1353,17 +1353,24 @@ fn grep_miss_on_guessed_names_lists_symbols_sharing_their_words() {
     // Every guess misses, but the real names share their words.
     let (_, out) = run_in(&dir, &["grep", r"fn rel_path\|fn to_rel"]);
     assert!(out.starts_with("no matches"), "{out}");
-    assert!(out.contains("symbols sharing its words"), "{out}");
-    assert!(out.contains("paths.rs:repo_relative"), "{out}");
+    assert!(out.contains("closest symbols:"), "{out}");
+    assert!(out.contains("repo_relative  paths.rs:2"), "{out}");
 
     let (_, out) = run_in(&dir, &["grep", r"drawCountBadge\|func drawBadge"]);
-    assert!(out.contains("badge.rs:draw_group_count_badge"), "{out}");
+    assert!(out.contains("draw_group_count_badge  badge.rs:1"), "{out}");
+    // A bare name gets the typo-tolerant and the word-sharing rows alike.
+    let (_, out) = run_in(&dir, &["grep", "drawCountBadge"]);
+    assert!(out.contains("draw_group_count_badge  badge.rs:1"), "{out}");
+    // refs misses answer the same way.
+    let (_, out) = run_in(&dir, &["refs", "drawCountBadge"]);
+    assert!(out.contains("draw_group_count_badge  badge.rs:1"), "{out}");
 
     // Nothing name-like in common: no list, just the miss.
     let (_, out) = run_in(&dir, &["grep", "zzqqx"]);
-    assert!(!out.contains("sharing its words"), "{out}");
+    assert!(!out.contains("closest symbols"), "{out}");
+    assert!(out.contains("try `cona find zzqqx`"), "{out}");
     // A scoped miss keeps its `elsewhere` answer instead.
     let (_, out) = run_in(&dir, &["grep", "rel_path", "--path", "badge.rs"]);
-    assert!(!out.contains("sharing its words"), "{out}");
+    assert!(!out.contains("closest symbols"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }

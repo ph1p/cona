@@ -436,30 +436,33 @@ fn no_matches(root: &Path, conn: &Connection, pattern: &str, opts: GrepOpts<'_>)
                 ));
             }
         }
-    } else if looks_like_name(pattern) {
-        // A bare identifier with no hits anywhere: likely a typo — point
-        // at the fuzzy symbol search.
-        out.push_str(&format!(
-            "\n  try `cona find {pattern}` — symbol search with a typo-tolerant fallback"
-        ));
-    } else {
+    } else if !looks_like_name(pattern) {
         out.push_str(" anywhere in the repo");
     }
     out.push('\n');
-    // Guessed names (`fn rel_\|fn to_rel`) are the commonest miss: show the
-    // symbols that share their words, so the next call is a `show`, not
-    // another guess. Index-wide misses only — a scoped one already says where
-    // the pattern lives.
+    // Guessed names (`drawCountBadge`, `fn rel_\|fn to_rel`) are the
+    // commonest miss: list the nearest symbols, so the next call is a `show`,
+    // not another guess. Index-wide misses only — a scoped one already says
+    // where the pattern lives.
     if path_filter.is_none() && !opts.include_deps {
-        let terms = crate::search::guess_terms(pattern);
-        if !terms.is_empty() {
-            let rows = super::search::closest_symbols(conn, root, &terms, defaults::GREP_CLOSEST);
-            if !rows.is_empty() {
-                out.push_str("  symbols sharing its words (lexical):\n");
-                for (selector, why) in rows {
-                    out.push_str(&format!("    {selector}  ({why})\n"));
-                }
+        let name = looks_like_name(pattern).then_some(pattern);
+        let words = name.map_or_else(|| guess_terms(pattern), str::to_string);
+        let rows = crate::commands::closest_symbols(
+            conn,
+            name,
+            Some((root, &words)),
+            None,
+            defaults::GREP_CLOSEST,
+        );
+        if !rows.is_empty() {
+            out.push_str("  closest symbols:\n");
+            for row in rows {
+                out.push_str(&format!("    {row}\n"));
             }
+        } else if looks_like_name(pattern) {
+            out.push_str(&format!(
+                "  try `cona find {pattern}` — symbol search with a typo-tolerant fallback\n"
+            ));
         }
     }
     Ok(out)
@@ -588,12 +591,7 @@ impl Matcher {
             // backslash. Read the whole pattern as the regex it was written as.
             // If it doesn't compile that way, the branches stay literal.
             let bre = pattern.split("\\|").any(|b| b.contains('\\'));
-            let literal = pattern
-                .split("\\|")
-                .filter(|b| !b.is_empty())
-                .map(regex::escape)
-                .collect::<Vec<_>>()
-                .join("|");
+            let literal = crate::search::any_of(pattern.split("\\|"));
             if bre && !regex {
                 // Either reading may be the one meant (`\(` is a regex escape
                 // AND Swift interpolation), so match both rather than guess.
@@ -769,27 +767,43 @@ fn regexish_literal(pattern: &str) -> Option<String> {
     if !pattern.contains(|c| META.contains(&c)) {
         return None;
     }
-    // e.g. `tokens_(out|saved)` → `tokens_`. An escape like `\b` or `\s` is
-    // one token, not a `\` plus the word it prefixes (`\bstate` → `state`).
+    // e.g. `tokens_(out|saved)` → `tokens_`.
+    Some(
+        regex_fragments(pattern)
+            .into_iter()
+            .max_by_key(|s| s.len())
+            .unwrap_or_default(),
+    )
+}
+
+/// The plain runs of a pattern, split at regex syntax, `.`, braces and
+/// spaces. An escape like `\b` or `\s` is one separator, not a `\` plus the
+/// word it prefixes (`\bstate` → `state`). May hold empty runs.
+fn regex_fragments(pattern: &str) -> Vec<String> {
     let mut plain = String::with_capacity(pattern.len());
     let mut chars = pattern.chars();
     while let Some(c) = chars.next() {
         if c == '\\' {
             chars.next();
             plain.push('\0');
-        } else if META.contains(&c) || matches!(c, '.' | '{' | '}' | ' ') {
+        } else if "()[]|+*?^$.{} ".contains(c) {
             plain.push('\0');
         } else {
             plain.push(c);
         }
     }
-    Some(
-        plain
-            .split('\0')
-            .max_by_key(|s| s.len())
-            .unwrap_or("")
-            .to_string(),
-    )
+    plain.split('\0').map(str::to_string).collect()
+}
+
+/// The words of a pattern that found nothing, as a lexical search query:
+/// regex syntax, stopwords and declaration keywords dropped, deduped (order
+/// is irrelevant to scoring). Empty when nothing name-like remains (`"  + `).
+fn guess_terms(pattern: &str) -> String {
+    crate::search::query_tokens(&regex_fragments(pattern).join(" "))
+        .into_iter()
+        .filter(|t| t.chars().count() >= 2 && !t.chars().all(|c| c.is_ascii_digit()))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The indexed `files` that could hold a match, order kept. Replaces the rg
@@ -1193,5 +1207,21 @@ mod intent_tests {
         assert_eq!(m.matches("v1 and v22"), ["v1", "v22"]);
         let m = Matcher::build("Foo", true, false, false).unwrap();
         assert_eq!(m.matches("foo FOO"), ["foo", "FOO"]);
+    }
+
+    #[test]
+    fn grep_guesses_become_search_terms() {
+        assert_eq!(
+            guess_terms(r"fn rel_\|fn to_rel\|fn relpath"),
+            "rel relpath"
+        );
+        assert_eq!(
+            guess_terms(r"drawCountBadge\|func drawBadge\|countBadge"),
+            "badge count draw"
+        );
+        assert_eq!(guess_terms(r"fn \w*vendor\w*"), "vendor");
+        assert_eq!(guess_terms("^import"), "import");
+        assert_eq!(guess_terms(r#""  + "#), "");
+        assert_eq!(guess_terms("512"), "");
     }
 }

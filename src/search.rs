@@ -1,7 +1,7 @@
 //! Pure lexical behavior ranking. No stemming, synonyms, type or flow inference;
 //! a query word of 3+ chars also matches as a word prefix (`rel` → `relative`)
 //! at half weight — agents abbreviate the names they guess.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Unicode-aware words, including snake_case, camelCase and acronym boundaries.
 pub fn tokens(text: &str) -> BTreeSet<String> {
@@ -27,39 +27,72 @@ pub fn tokens(text: &str) -> BTreeSet<String> {
     words
 }
 
+/// Query words minus stopwords: English glue, and the declaration keywords an
+/// agent types around a guessed name (`fn rel_\|func toRel`) — they name no
+/// behavior and match every body.
 pub fn query_tokens(query: &str) -> BTreeSet<String> {
+    const STOPWORDS: &[&str] = &[
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "async",
+        "be",
+        "by",
+        "class",
+        "const",
+        "def",
+        "enum",
+        "export",
+        "fn",
+        "for",
+        "from",
+        "func",
+        "function",
+        "how",
+        "impl",
+        "in",
+        "interface",
+        "is",
+        "it",
+        "let",
+        "mod",
+        "of",
+        "on",
+        "or",
+        "pub",
+        "self",
+        "static",
+        "struct",
+        "that",
+        "the",
+        "this",
+        "to",
+        "trait",
+        "type",
+        "var",
+        "where",
+        "which",
+        "with",
+    ];
     tokens(query)
         .into_iter()
-        .filter(|t| {
-            !matches!(
-                t.as_str(),
-                "a" | "an"
-                    | "and"
-                    | "are"
-                    | "as"
-                    | "at"
-                    | "be"
-                    | "by"
-                    | "for"
-                    | "from"
-                    | "how"
-                    | "in"
-                    | "is"
-                    | "it"
-                    | "of"
-                    | "on"
-                    | "or"
-                    | "that"
-                    | "the"
-                    | "this"
-                    | "to"
-                    | "with"
-                    | "where"
-                    | "which"
-            )
-        })
+        .filter(|t| !STOPWORDS.contains(&t.as_str()))
         .take(32)
         .collect()
+}
+
+/// `words` escaped and joined as one regex alternation; empty words dropped.
+/// Shared by the search prefilter and grep's `a\|b` literal branches.
+pub fn any_of<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
+    words
+        .into_iter()
+        .filter(|w| !w.is_empty())
+        .map(regex::escape)
+        .collect::<Vec<_>>()
+        .join("|")
 }
 
 pub struct Fields<'a> {
@@ -78,22 +111,18 @@ pub struct Match {
 
 /// Case-insensitive "contains any query word" test. Every token is a
 /// lowercase run of its text, so text this rejects cannot score: callers skip
-/// such files, and `score` skips such fields, before building word sets —
-/// the scan's main cost on a large repo. One SIMD regex pass, no lowercase copy.
+/// such files and symbols, and `score` skips such fields, before building word
+/// sets — the scan's main cost on a large repo. One SIMD regex pass, no
+/// lowercase copy.
 pub struct Needles(Option<regex::Regex>);
 
 impl Needles {
-    pub fn new(query: &str, terms: &BTreeSet<String>) -> Self {
-        let words = terms
-            .iter()
-            .map(String::as_str)
-            .chain(Some(query.trim()).filter(|q| !q.is_empty()))
-            .map(regex::escape)
-            .collect::<Vec<_>>();
-        if words.is_empty() {
+    fn new(query: &str, terms: &BTreeSet<String>) -> Self {
+        let alt = any_of(terms.iter().map(String::as_str).chain(Some(query)));
+        if alt.is_empty() {
             return Self(None);
         }
-        Self(regex::Regex::new(&format!("(?i){}", words.join("|"))).ok())
+        Self(regex::Regex::new(&format!("(?i){alt}")).ok())
     }
 
     /// True when `text` may match; an unbuildable pattern never filters.
@@ -102,17 +131,68 @@ impl Needles {
     }
 }
 
+/// A parsed query: built once per scan, shared by every `score` call.
+pub struct Query {
+    /// Trimmed, lowercased — the exact-name comparand.
+    lower: String,
+    pub terms: BTreeSet<String>,
+    pub needles: Needles,
+    /// Percent weight per term (absent = 100), from `with_rarity`.
+    rarity: BTreeMap<String, usize>,
+}
+
+/// Below this many symbols a word's frequency says little: every term keeps
+/// full weight (and small test corpora rank predictably).
+const RARITY_MIN_SYMBOLS: usize = 200;
+
+impl Query {
+    pub fn new(query: &str) -> Self {
+        let query = query.trim();
+        let terms = query_tokens(query);
+        Self {
+            lower: query.to_lowercase(),
+            needles: Needles::new(query, &terms),
+            terms,
+            rarity: BTreeMap::new(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lower.is_empty()
+    }
+
+    /// Down-weight terms found in many symbol names (`get`, `can` — which
+    /// also prefixes `canvas`): `df(term)` counts the names holding it, out
+    /// of `total`. A term in 1 of 500 names or fewer keeps full weight; the
+    /// commonest keep 10%.
+    pub fn with_rarity(mut self, total: usize, mut df: impl FnMut(&str) -> usize) -> Self {
+        if total >= RARITY_MIN_SYMBOLS {
+            for term in &self.terms {
+                let ratio = total as f64 / df(term).max(1) as f64;
+                let pct = (100.0 * ratio.ln() / 500f64.ln()).clamp(10.0, 100.0) as usize;
+                if pct < 100 {
+                    self.rarity.insert(term.clone(), pct);
+                }
+            }
+        }
+        self
+    }
+
+    fn weight(&self, term: &str, base: usize) -> usize {
+        self.rarity.get(term).map_or(base, |pct| base * pct / 100)
+    }
+
+    fn is_exact(&self, name: &str) -> bool {
+        name.chars()
+            .flat_map(char::to_lowercase)
+            .eq(self.lower.chars())
+    }
+}
+
 /// Per-field presence, not frequency: repeated boilerplate cannot inflate rank.
-pub fn score(
-    query: &str,
-    terms: &BTreeSet<String>,
-    needles: &Needles,
-    fields: &Fields<'_>,
-) -> Option<Match> {
-    let exact = !query.trim().is_empty()
-        && (query.trim().to_lowercase() == fields.name.to_lowercase()
-            || query.trim().to_lowercase() == fields.qualified.to_lowercase());
-    if terms.is_empty() && !exact {
+pub fn score(q: &Query, fields: &Fields<'_>) -> Option<Match> {
+    let exact = !q.is_empty() && (q.is_exact(fields.name) || q.is_exact(fields.qualified));
+    if q.terms.is_empty() && !exact {
         return None;
     }
     let mut score = if exact { 100_000 } else { 0 };
@@ -128,17 +208,22 @@ pub fn score(
         ("docs", 20, fields.docs),
         ("body", 10, fields.body),
     ] {
-        if !needles.any(text) {
+        if !q.needles.any(text) {
             continue;
         }
         let words = tokens(text);
-        let matched: Vec<&String> = terms.iter().filter(|t| words.contains(*t)).collect();
-        let prefixed: Vec<&String> = terms
+        let matched: Vec<&String> = q.terms.iter().filter(|t| words.contains(*t)).collect();
+        let prefixed: Vec<&String> = q
+            .terms
             .iter()
             .filter(|t| !words.contains(*t) && is_prefix_of_any(t, &words))
             .collect();
         if !matched.is_empty() || !prefixed.is_empty() {
-            score += weight * matched.len() + weight / 2 * prefixed.len();
+            score += matched.iter().map(|t| q.weight(t, weight)).sum::<usize>()
+                + prefixed
+                    .iter()
+                    .map(|t| q.weight(t, weight / 2))
+                    .sum::<usize>();
             covered.extend(matched.iter().chain(&prefixed));
             let shown: Vec<String> = matched
                 .iter()
@@ -151,8 +236,8 @@ pub fn score(
     if score == 0 {
         return None;
     }
-    score += covered.len() * 200;
-    if !terms.is_empty() && covered.len() == terms.len() {
+    score += covered.iter().map(|t| q.weight(t, 200)).sum::<usize>();
+    if !q.terms.is_empty() && covered.len() == q.terms.len() {
         score += 500;
     }
     Some(Match { score, reasons })
@@ -170,65 +255,6 @@ fn is_prefix_of_any(term: &str, words: &BTreeSet<String>) -> bool {
             .is_some_and(|w| w.starts_with(term))
 }
 
-/// Declaration keywords an agent types around a guessed name
-/// (`fn rel_\|func toRel`): they name no behavior and match every body.
-const DECL_KEYWORDS: &[&str] = &[
-    "async",
-    "class",
-    "const",
-    "def",
-    "enum",
-    "export",
-    "fn",
-    "func",
-    "function",
-    "impl",
-    "interface",
-    "let",
-    "mod",
-    "pub",
-    "self",
-    "static",
-    "struct",
-    "trait",
-    "type",
-    "var",
-];
-
-/// Name prefixes that say nothing about behavior (`canRebirth`, `getUser`):
-/// as a query word they match every `can…`/`get…` symbol in the repo.
-const GENERIC_VERBS: &[&str] = &[
-    "add", "can", "do", "get", "has", "make", "new", "set", "should", "use",
-];
-
-/// The words of a grep pattern that found nothing, as a `score` query: regex
-/// syntax, declaration keywords and stopwords dropped, deduped (order is
-/// irrelevant to `score`).
-/// Empty when nothing name-like remains (`^import`, `"  + `).
-pub fn guess_terms(pattern: &str) -> String {
-    let mut plain = String::with_capacity(pattern.len());
-    let mut chars = pattern.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            // `\|` is an alternation, `\b`/`\w`/`\s` a class: both separate.
-            chars.next();
-            plain.push(' ');
-        } else {
-            plain.push(c);
-        }
-    }
-    query_tokens(&plain)
-        .into_iter()
-        .filter(|t| {
-            t.chars().count() >= 2
-                && !t.chars().all(|c| c.is_ascii_digit())
-                && !DECL_KEYWORDS.contains(&t.as_str())
-                && !GENERIC_VERBS.contains(&t.as_str())
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// Bound display text by Unicode scalar count without slicing UTF-8 bytes.
 pub fn excerpt(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
@@ -244,11 +270,8 @@ mod tests {
     use super::*;
 
     fn rank(query: &str, name: &str, docs: &str, body: &str) -> usize {
-        let terms = query_tokens(query);
         score(
-            query,
-            &terms,
-            &Needles::new(query, &terms),
+            &Query::new(query),
             &Fields {
                 name,
                 qualified: name,
@@ -306,19 +329,23 @@ mod tests {
     }
 
     #[test]
-    fn grep_guesses_become_search_terms() {
-        assert_eq!(
-            guess_terms(r"fn rel_\|fn to_rel\|fn relpath"),
-            "rel relpath"
-        );
-        assert_eq!(
-            guess_terms(r"drawCountBadge\|func drawBadge\|countBadge"),
-            "badge count draw"
-        );
-        assert_eq!(guess_terms(r"fn \w*vendor\w*"), "vendor");
-        assert_eq!(guess_terms("^import"), "import");
-        assert_eq!(guess_terms(r#""  + "#), "");
-        assert_eq!(guess_terms("512"), "");
-        assert_eq!(guess_terms("canRebirth\\|getUserName"), "name rebirth user");
+    fn common_words_weigh_less() {
+        let fields = Fields {
+            name: "can_draw",
+            qualified: "can_draw",
+            signature: "",
+            docs: "",
+            body: "",
+        };
+        let q = |df: usize| {
+            let q = Query::new("can draw").with_rarity(1000, |t| if t == "can" { df } else { 1 });
+            score(&q, &fields).unwrap().score
+        };
+        assert!(q(1) > q(500));
+        // Small corpora keep full weight.
+        let small = Query::new("can draw").with_rarity(100, |_| 100);
+        assert_eq!(score(&small, &fields).unwrap().score, q(1));
+        // Declaration keywords are stopwords.
+        assert_eq!(query_tokens("fn rel_path"), tokens("rel path"));
     }
 }

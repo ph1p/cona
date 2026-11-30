@@ -21,6 +21,6 @@ pub use grep::{cmd_grep, split_positionals};
 pub(crate) use grep::{prefilter_indexed, Matcher};
 pub use outline::cmd_outline;
 pub use refs::{cmd_refs, RefsShape};
-pub use search::cmd_search;
+pub use search::{cmd_search, lexical_closest};
 pub use show::cmd_show;
 pub use tree::{cmd_tree, cmd_tree_rank};
