@@ -446,6 +446,22 @@ fn no_matches(root: &Path, conn: &Connection, pattern: &str, opts: GrepOpts<'_>)
         out.push_str(" anywhere in the repo");
     }
     out.push('\n');
+    // Guessed names (`fn rel_\|fn to_rel`) are the commonest miss: show the
+    // symbols that share their words, so the next call is a `show`, not
+    // another guess. Index-wide misses only — a scoped one already says where
+    // the pattern lives.
+    if path_filter.is_none() && !opts.include_deps {
+        let terms = crate::search::guess_terms(pattern);
+        if !terms.is_empty() {
+            let rows = super::search::closest_symbols(conn, root, &terms, defaults::GREP_CLOSEST);
+            if !rows.is_empty() {
+                out.push_str("  symbols sharing its words (lexical):\n");
+                for (selector, why) in rows {
+                    out.push_str(&format!("    {selector}  ({why})\n"));
+                }
+            }
+        }
+    }
     Ok(out)
 }
 

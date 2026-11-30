@@ -298,8 +298,24 @@ src/search.rs    Pure lexical behavior ranking: Unicode alphanumeric tokens spli
                  snake/camel/acronym boundaries; query stopwords removed except
                  whole-query exact names. Presence weights name/signature/docs/
                  body = 80/30/20/10, distinct-term coverage bonus 200 each +
-                 500 for all terms, exact-name bonus 100000. No term frequency,
-                 stemming, synonyms or semantic identity. Query terms cap at32.
+                 500 for all terms, exact-name bonus 100000. A query word of
+                 3+ chars also matches as a word PREFIX at half weight
+                 (`rel` → `relative`: agents abbreviate guessed names). No
+                 term frequency, stemming, synonyms or semantic identity —
+                 embeddings were weighed and rejected (model size, index
+                 time, no reliable "none"); lexical evidence first.
+                 Query terms cap at32. `Needles` = one case-insensitive regex
+                 over all query words: files and fields it rejects are skipped
+                 before word sets are built (every token is a lowercase run of
+                 its text, so the skip is exact) — the scan's main cost.
+                 `guess_terms` turns a MISSED grep (`fn rel_\|fn to_rel`) into
+                 a query: regex syntax, declaration keywords (fn/func/…) and
+                 generic verbs (get/set/can/…) dropped. grep's no_matches runs
+                 it index-wide (not under --path / --include-deps) via
+                 `closest_symbols` (fail-open, stale files skipped) and lists
+                 ≤`GREP_CLOSEST` selectors with their strongest field — ~40%
+                 of empty greps were multi-name guesses, and `search` itself
+                 had no recorded use.
                  query/search.rs reads indexed files once each after freshness
                  checks, assigns nested body lines to the smallest symbol span,
                  and reads up to24 contiguous leading comment lines as docs

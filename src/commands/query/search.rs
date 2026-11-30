@@ -137,151 +137,7 @@ pub fn cmd_search(
     path: Option<&str>,
     json_output: bool,
 ) -> Result<(String, i64)> {
-    let pf = PathFilter::new(root, path);
-    let terms = search::query_tokens(query);
-    let mut hits = TopHits::new(limit);
-    let mut stmt = conn.prepare("SELECT path FROM files ORDER BY path")?;
-    let files = stmt
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    drop(stmt);
-    // Even stopword-only input has a useful exact-name interpretation.
-    if !query.trim().is_empty() {
-        for file in files.into_iter().filter(|f| pf.ok(f)) {
-            if !root.join(&file).is_file() {
-                continue;
-            }
-            indexer::ensure_fresh(root, conn, &file);
-            if indexer::is_stale(root, conn, &file) {
-                bail!("{file} changed since it was indexed; run `cona index` before searching");
-            }
-            let source = std::fs::read_to_string(root.join(&file))?;
-            let lines: Vec<_> = source.lines().collect();
-            let mut lengths = None;
-            let mut stmt = conn.prepare(
-                "SELECT s.name,s.qualified,s.kind,s.start_line,s.end_line,s.signature
-                 FROM symbols s JOIN files f ON f.id=s.file_id WHERE f.path=?1
-                 ORDER BY s.start_line,s.end_line,s.qualified",
-            )?;
-            let symbols = stmt
-                .query_map([&file], |r| {
-                    Ok(Symbol {
-                        name: r.get(0)?,
-                        qualified: r.get(1)?,
-                        kind: r.get(2)?,
-                        start: r.get::<_, u32>(3)? as usize,
-                        end: r.get::<_, u32>(4)? as usize,
-                        sig: r.get(5)?,
-                    })
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            // A file-qualified name can still be ambiguous (overloads, or a
-            // type and its impl). Count every indexed candidate, not just the
-            // ranked hits, so filtering/limits cannot hide that ambiguity.
-            let mut name_counts = BTreeMap::<String, usize>::new();
-            for sym in &symbols {
-                *name_counts.entry(sym.qualified.clone()).or_default() += 1;
-                if sym.name != sym.qualified {
-                    *name_counts.entry(sym.name.clone()).or_default() += 1;
-                }
-            }
-            // Assign shared lines to the smallest span, preventing container
-            // bodies from repeating evidence in nested methods/functions.
-            let mut owner = vec![None; lines.len()];
-            for (i, sym) in symbols.iter().enumerate() {
-                for slot in owner
-                    .iter_mut()
-                    .take(sym.end)
-                    .skip(sym.start.saturating_sub(1))
-                {
-                    if slot.is_none_or(|old: usize| {
-                        sym.end.saturating_sub(sym.start)
-                            < symbols[old].end.saturating_sub(symbols[old].start)
-                    }) {
-                        *slot = Some(i);
-                    }
-                }
-            }
-            for (i, sym) in symbols.into_iter().enumerate() {
-                let start = sym.start.saturating_sub(1).min(lines.len());
-                let mut doc_start = start;
-                while doc_start > 0 && start - doc_start < 24 {
-                    let prev = lines[doc_start - 1].trim();
-                    if prev.starts_with("//")
-                        || prev.starts_with('#')
-                        || prev.starts_with('*')
-                        || prev.starts_with("/*")
-                        || prev.starts_with("--")
-                    {
-                        doc_start -= 1;
-                    } else {
-                        break;
-                    }
-                }
-                let docs = lines[doc_start..start].join("\n");
-                let owned: Vec<_> = lines
-                    .iter()
-                    .enumerate()
-                    .take(sym.end)
-                    .skip(start)
-                    .filter(|(n, _)| owner[*n] == Some(i))
-                    .collect();
-                let body = owned
-                    .iter()
-                    .map(|(_, l)| **l)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let Some(matched) = search::score(
-                    query,
-                    &terms,
-                    &search::Fields {
-                        name: &sym.name,
-                        qualified: &sym.qualified,
-                        signature: &sym.sig,
-                        docs: &docs,
-                        body: &body,
-                    },
-                ) else {
-                    continue;
-                };
-                let Some(ordinal) = hits.consider(matched.score, &file, &sym) else {
-                    continue;
-                };
-                // Prefer a line exhibiting the most query terms; ties retain
-                // source order. Include leading docs in excerpt selection.
-                let evidence = (doc_start..start)
-                    .map(|n| (n, lines[n]))
-                    .chain(owned.iter().map(|(n, l)| (*n, **l)));
-                let mut best = (start, lines.get(start).copied().unwrap_or(""), 0);
-                for (n, text) in evidence {
-                    let count = terms.intersection(&search::tokens(text)).count();
-                    if count > best.2 {
-                        best = (n, text, count);
-                    }
-                }
-                let selector = if name_counts[&sym.qualified] > 1 {
-                    format!("{file}:{}-{}", sym.start, sym.end)
-                } else {
-                    format!("{file}:{}", sym.qualified)
-                };
-                hits.push(Hit {
-                    file: file.clone(),
-                    selector,
-                    symbol: sym,
-                    matched,
-                    line: best.0 + 1,
-                    excerpt: search::excerpt(best.1.trim(), 240),
-                    lengths: Rc::clone(
-                        lengths.get_or_insert_with(|| {
-                            Rc::new(lines.iter().map(|l| l.len()).collect())
-                        }),
-                    ),
-                    ordinal,
-                });
-            }
-        }
-    }
-    let (mut hits, mut truncated) = hits.finish();
+    let (mut hits, mut truncated) = scan(conn, root, query, limit, path, true)?;
     // Keep selectors intact (truncating them makes the next show unusable).
     // Bound their aggregate size instead; fixed allowances cover escaped
     // excerpts/signatures/reasons and JSON keys, including control characters.
@@ -359,6 +215,205 @@ pub fn cmd_search(
         out.push_str("(more matches; narrow --path or raise --limit, maximum 100)\n");
     }
     Ok((out, baseline))
+}
+
+/// A grep that found nothing, answered with the indexed symbols whose names,
+/// docs or bodies share its words: `(selector, reasons)`, best first. For
+/// guessed names (`fn rel_\|fn to_rel`) the real one (`repo_relative`) is
+/// usually here. Fail-open: a stale or unreadable file yields fewer rows,
+/// never an error on top of the miss.
+pub fn closest_symbols(
+    conn: &Connection,
+    root: &Path,
+    query: &str,
+    limit: usize,
+) -> Vec<(String, String)> {
+    let Ok((hits, _)) = scan(conn, root, query, limit, None, false) else {
+        return Vec::new();
+    };
+    hits.into_iter()
+        // The first reason is the strongest field (name, then signature, docs,
+        // body) — enough to judge the row without the full breakdown.
+        .map(|h| {
+            (
+                h.selector,
+                h.matched.reasons.into_iter().next().unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+/// Rank every indexed symbol under `path` against `query`. `strict` refuses
+/// a file that changed since indexing; otherwise it is skipped.
+fn scan(
+    conn: &Connection,
+    root: &Path,
+    query: &str,
+    limit: usize,
+    path: Option<&str>,
+    strict: bool,
+) -> Result<(Vec<Hit>, bool)> {
+    let pf = PathFilter::new(root, path);
+    let terms = search::query_tokens(query);
+    let mut hits = TopHits::new(limit);
+    let mut stmt = conn.prepare("SELECT path FROM files ORDER BY path")?;
+    let files = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+    // Even stopword-only input has a useful exact-name interpretation.
+    if !query.trim().is_empty() {
+        // A file holding none of the query words cannot score: skip it before
+        // the freshness checks and symbol query.
+        let needles = search::Needles::new(query, &terms);
+        let files: Vec<String> = files.into_iter().filter(|f| pf.ok(f)).collect();
+        // Reads dominate on a large repo: read + prefilter in parallel, keep
+        // only the sources that can score.
+        let sources = crate::commands::par_map(&files, 64, |f| {
+            std::fs::read_to_string(root.join(f)).map(|src| needles.any(&src).then_some(src))
+        });
+        for (file, source) in files.into_iter().zip(sources) {
+            let source = match source {
+                Ok(Some(source)) => source,
+                Ok(None) => continue,
+                Err(_) if strict && root.join(&file).is_file() => bail!("cannot read {file}"),
+                Err(_) => continue,
+            };
+            // Reindexes from disk — the content just read — when stale.
+            indexer::ensure_fresh(root, conn, &file);
+            if indexer::is_stale(root, conn, &file) {
+                if !strict {
+                    continue;
+                }
+                bail!("{file} changed since it was indexed; run `cona index` before searching");
+            }
+            let lines: Vec<_> = source.lines().collect();
+            let mut lengths = None;
+            let mut stmt = conn.prepare_cached(
+                "SELECT s.name,s.qualified,s.kind,s.start_line,s.end_line,s.signature
+                 FROM symbols s JOIN files f ON f.id=s.file_id WHERE f.path=?1
+                 ORDER BY s.start_line,s.end_line,s.qualified",
+            )?;
+            let symbols = stmt
+                .query_map([&file], |r| {
+                    Ok(Symbol {
+                        name: r.get(0)?,
+                        qualified: r.get(1)?,
+                        kind: r.get(2)?,
+                        start: r.get::<_, u32>(3)? as usize,
+                        end: r.get::<_, u32>(4)? as usize,
+                        sig: r.get(5)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            // A file-qualified name can still be ambiguous (overloads, or a
+            // type and its impl). Count every indexed candidate, not just the
+            // ranked hits, so filtering/limits cannot hide that ambiguity.
+            let mut name_counts = BTreeMap::<String, usize>::new();
+            for sym in &symbols {
+                *name_counts.entry(sym.qualified.clone()).or_default() += 1;
+                if sym.name != sym.qualified {
+                    *name_counts.entry(sym.name.clone()).or_default() += 1;
+                }
+            }
+            // Assign shared lines to the smallest span, preventing container
+            // bodies from repeating evidence in nested methods/functions.
+            let mut owner = vec![None; lines.len()];
+            for (i, sym) in symbols.iter().enumerate() {
+                for slot in owner
+                    .iter_mut()
+                    .take(sym.end)
+                    .skip(sym.start.saturating_sub(1))
+                {
+                    if slot.is_none_or(|old: usize| {
+                        sym.end.saturating_sub(sym.start)
+                            < symbols[old].end.saturating_sub(symbols[old].start)
+                    }) {
+                        *slot = Some(i);
+                    }
+                }
+            }
+            for (i, sym) in symbols.into_iter().enumerate() {
+                let start = sym.start.saturating_sub(1).min(lines.len());
+                let mut doc_start = start;
+                while doc_start > 0 && start - doc_start < 24 {
+                    let prev = lines[doc_start - 1].trim();
+                    if prev.starts_with("//")
+                        || prev.starts_with('#')
+                        || prev.starts_with('*')
+                        || prev.starts_with("/*")
+                        || prev.starts_with("--")
+                    {
+                        doc_start -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                let docs = lines[doc_start..start].join("\n");
+                let owned: Vec<_> = lines
+                    .iter()
+                    .enumerate()
+                    .take(sym.end)
+                    .skip(start)
+                    .filter(|(n, _)| owner[*n] == Some(i))
+                    .collect();
+                let body = owned
+                    .iter()
+                    .map(|(_, l)| **l)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let Some(matched) = search::score(
+                    query,
+                    &terms,
+                    &needles,
+                    &search::Fields {
+                        name: &sym.name,
+                        qualified: &sym.qualified,
+                        signature: &sym.sig,
+                        docs: &docs,
+                        body: &body,
+                    },
+                ) else {
+                    continue;
+                };
+                let Some(ordinal) = hits.consider(matched.score, &file, &sym) else {
+                    continue;
+                };
+                // Prefer a line exhibiting the most query terms; ties retain
+                // source order. Include leading docs in excerpt selection.
+                let evidence = (doc_start..start)
+                    .map(|n| (n, lines[n]))
+                    .chain(owned.iter().map(|(n, l)| (*n, **l)));
+                let mut best = (start, lines.get(start).copied().unwrap_or(""), 0);
+                for (n, text) in evidence {
+                    let count = terms.intersection(&search::tokens(text)).count();
+                    if count > best.2 {
+                        best = (n, text, count);
+                    }
+                }
+                let selector = if name_counts[&sym.qualified] > 1 {
+                    format!("{file}:{}-{}", sym.start, sym.end)
+                } else {
+                    format!("{file}:{}", sym.qualified)
+                };
+                hits.push(Hit {
+                    file: file.clone(),
+                    selector,
+                    symbol: sym,
+                    matched,
+                    line: best.0 + 1,
+                    excerpt: search::excerpt(best.1.trim(), 240),
+                    lengths: Rc::clone(
+                        lengths.get_or_insert_with(|| {
+                            Rc::new(lines.iter().map(|l| l.len()).collect())
+                        }),
+                    ),
+                    ordinal,
+                });
+            }
+        }
+    }
+    Ok(hits.finish())
 }
 
 #[cfg(test)]

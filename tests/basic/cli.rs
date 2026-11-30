@@ -1330,3 +1330,40 @@ fn hook_redirects_a_large_shebang_script() {
     assert!(out.contains("cona outline bin/big"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn grep_miss_on_guessed_names_lists_symbols_sharing_their_words() {
+    let dir = temp_project(
+        "grep-guess",
+        &[
+            (
+                "paths.rs",
+                "/// Make an absolute path relative to the repo root.\n\
+                 pub fn repo_relative(p: &str) -> String { p.into() }\n\
+                 pub fn unrelated() {}\n",
+            ),
+            (
+                "badge.rs",
+                "pub fn draw_group_count_badge(n: usize) -> usize { n }\n",
+            ),
+        ],
+    );
+    run_in(&dir, &["index"]);
+
+    // Every guess misses, but the real names share their words.
+    let (_, out) = run_in(&dir, &["grep", r"fn rel_path\|fn to_rel"]);
+    assert!(out.starts_with("no matches"), "{out}");
+    assert!(out.contains("symbols sharing its words"), "{out}");
+    assert!(out.contains("paths.rs:repo_relative"), "{out}");
+
+    let (_, out) = run_in(&dir, &["grep", r"drawCountBadge\|func drawBadge"]);
+    assert!(out.contains("badge.rs:draw_group_count_badge"), "{out}");
+
+    // Nothing name-like in common: no list, just the miss.
+    let (_, out) = run_in(&dir, &["grep", "zzqqx"]);
+    assert!(!out.contains("sharing its words"), "{out}");
+    // A scoped miss keeps its `elsewhere` answer instead.
+    let (_, out) = run_in(&dir, &["grep", "rel_path", "--path", "badge.rs"]);
+    assert!(!out.contains("sharing its words"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
