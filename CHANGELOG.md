@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.14](https://github.com/ph1p/cona/compare/v0.1.13...v0.1.14) - 2026-11-30
+
+### Added
+
+- *(search)* rank misses by name, share with find
+- *(grep)* suggest symbols sharing words on a miss
+
+### Other
+
+- *(search)* one closest-symbols answer for show/refs/grep misses
+
 ## [0.1.13](https://github.com/ph1p/cona/compare/v0.1.12...v0.1.13) - 2026-11-23
 
 ### Added
