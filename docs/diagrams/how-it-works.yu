@@ -1,0 +1,67 @@
+import "./cona-theme.yu"
+
+title: How cona works
+subtitle: index once · answer by symbol · measure the saving
+direction: right
+rank-gap: 64
+gap: 28
+
+agent "Coding agent" .agent
+  sub: Claude Code · Codex · Cursor · Gemini · …
+
+group reach "1 · the agent asks" {
+  cli "CLI" .surface
+    sub: cona show Foo
+  mcp "MCP server" .surface
+    sub: 8 core tools + more
+  hook "Hooks" .surface
+    sub: catch Read · Grep · cat
+}
+
+group engine "2 · cona answers by symbol" {
+  query "Read queries" .core
+    sub: tree · outline · find · show · refs · grep · context
+  write "Verified writes" .core
+    sub: edit · insert · rename · re-parse, refuse on error
+  fresh "locate_fresh" .core
+    sub: stale file? reindex it, then answer
+}
+
+group indexer "3 · the index stays fresh" {
+  walk "walk" .core
+    sub: .gitignore · skip deps · ≤ 512 KB
+  parse "parse in parallel" .core
+    sub: tree-sitter · 30+ languages
+  txn "one write transaction" .core
+}
+
+group triggers "reindex triggers" {
+  setup "cona setup / index" .trigger
+  git "git hooks" .trigger
+    sub: post-commit · merge · checkout
+  session "SessionStart" .trigger
+}
+
+repo "Your repo" .src
+projdb "Project index" .store
+  sub: ~/.cona/projects/<hash>.db
+globaldb "global.db" .store
+  below: write
+  sub: registry · usage log
+stats "stats · ui · learn" .measure
+  sub: 4 · tokens saved vs grep-then-read
+
+agent -> cli, mcp, hook
+hook --> agent: deny + the cheaper query [color: amber, constraint: false]
+cli, mcp -> query, write
+query -> fresh -> projdb
+fresh ..> parse: [constraint: false]
+write ..> repo: [color: green, constraint: false]
+
+setup, git, session --> walk
+repo -> walk -> parse -> txn -> projdb
+
+query ..> globaldb: usage [constraint: false]
+globaldb -> stats
+
+legend: .surface entry point | .core cona internals | .store SQLite | .trigger reindex trigger | .measure measurement | --> hook redirect · trigger | ..> stale-file reindex · usage log | green verified write to your repo

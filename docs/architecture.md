@@ -3,7 +3,28 @@
 Per-module design rationale and the non-obvious constraints behind it.
 Invariants, build/test, and release rules live in CLAUDE.md.
 
-## Architecture
+## Overview
+
+![How cona works](diagrams/how-it-works.svg)
+
+Four moving parts, one binary:
+
+| Part | Modules | Job |
+| ---- | ------- | --- |
+| Entry points | `cli.rs` + `main.rs`, `commands/mcp_server.rs` + `mcp.rs`, `hook/` | Turn a CLI call, an MCP `tools/call` or a hook payload into ONE `cmd_*` call. No entry point has logic of its own. |
+| Query engine | `commands/`, `graph.rs`, `search.rs`, `resolve.rs` | Answer by symbol. Every line-number access goes through `locate_fresh` (invariant 2). |
+| Indexer | `indexer.rs`, `lang/`, `deps.rs` | walk → parallel tree-sitter parse → one write transaction. Also re-parses a single stale file on demand. |
+| Storage + measurement | `db/`, `commands/stats.rs`, `dashboard.rs`, `commands/learn.rs` | Per-project index + `global.db` (registry, usage log). Usage feeds `stats`, `ui`, `learn` and the SessionStart hints. |
+
+A single redirected read, end to end. The hook turns a 688-line `Read` into a
+deny that names the right symbol; the follow-up `show` checks freshness,
+re-parses the file if needed, and returns 58 lines:
+
+![One lookup, end to end](diagrams/lookup.svg)
+
+Diagram sources and the shared theme live in [`diagrams/`](diagrams/README.md).
+
+## Module reference
 
 ```
 src/lib.rs       Module root (binary uses the lib; tests import cona::*)

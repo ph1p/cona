@@ -31,7 +31,8 @@ workflow_dispatch is exempt. Optional secret `RELEASE_PLZ_TOKEN` (PAT) overrides
 ## Architecture
 
 Full per-module rationale: **`docs/architecture.md`** — read the entry for a
-module before you change it. Map only:
+module before you change it. Diagrams: `docs/diagrams/*.yu` (yuhwa, shared
+`cona` theme) → `scripts/diagrams.sh` re-renders the SVGs. Map only:
 
 ```
 src/lib.rs       Module root (binary uses the lib; tests import cona::*)
@@ -75,6 +76,7 @@ src/gitmap.rs    Git mining (churn/co-change/blame), pure parsers + run_git
 src/deps.rs      extract_imports + resolve_import; internal import → edge
 src/entries.rs   Pure heuristics for entries/tests
 src/fuzzy.rs     fuzzy_score — find's fallback ranking
+src/search.rs    Pure lexical ranking for `search` (behavior → symbols)
 src/diffmap.rs   Pure diff helpers (parse_unified/overlaps/has_uncovered)
 src/resolve.rs   Optional stack-graphs tier (fail-open), separate helper binary
 src/hook/        PreToolUse/PostToolUse/PreCompact hooks (PreCompact answered in
@@ -150,10 +152,10 @@ Framing in src/mcp.rs (pure, unit-tested); src/commands/mcp_server.rs = tool
 schemas (mcp_tools) + dispatch (mcp_call → cmd_*) over ONE connection per
 session (WAL makes external reindexes visible; freshness via locate_fresh).
 **Progressive disclosure.** tools/list carries only `CORE_TOOLS`
-(find/show/refs/outline/tree/grep/context/edit) plus a `more` gate; the other 13
-(insert/batch_edit/check/impact/callers/callees/path/deps/shape/entries/tests/
+(find/show/refs/outline/tree/grep/context/edit) plus a `more` gate; the other 14
+(search/insert/batch_edit/check/impact/callers/callees/path/deps/shape/entries/tests/
 note/diff) are disclosed by calling `more`. Schemas are re-sent on EVERY request,
-so the full 21 cost ~2.6k tokens per turn whether or not one is called — the
+so the full 22 cost ~2.6k tokens per turn whether or not one is called — the
 whole set is ~1.7k this way. `all_tools()` is the single source both tiers
 filter, so they cannot disagree about a schema. **Disclosure MUST go through
 tools/list.** A client can only call what tools/list returned — naming a gated
@@ -175,7 +177,7 @@ Claude Code feeds the model `structuredContent` INSTEAD of the text, and the
 JSON rows repeat the file per hit — `refs` measured ~2× the tokens of its text
 render (idlegame A/B, 2026-10-20). `tests/basic/mcp.rs` pins its absence.
 
-Tool parity with CLI: find/show/refs/outline/tree/grep/context/diff/edit +
+Tool parity with CLI: find/search/show/refs/outline/tree/grep/context/diff/edit +
 batch_edit/insert/check/impact/callers/callees/path/deps/shape/entries/tests/
 note (tests/basic/mcp.rs handshake pins parity across BOTH tiers). batch_edit = multiple symbol edits
 in ONE call, each syntax-verified; stops at first error (applied edits remain,

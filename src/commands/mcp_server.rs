@@ -185,9 +185,9 @@ fn is_core(t: &serde_json::Value) -> bool {
 
 /// The tools/list payload: the core tier plus one `more` gate.
 ///
-/// Progressive disclosure. The full 21 tools cost ≈ 2.6k tokens of schema on
+/// Progressive disclosure. The full 22 tools cost ≈ 2.6k tokens of schema on
 /// EVERY request, called or not. The core eight cover most navigation (locate,
-/// read, search, orient, edit); the other thirteen are deliberate follow-ups,
+/// read, search, orient, edit); the other fourteen are deliberate follow-ups,
 /// reached for once the agent knows what it wants and can afford one `more`.
 ///
 /// Disclosure must go through tools/list, not prose: a client may only call
@@ -628,8 +628,8 @@ Typical flow, coarse to fine — pull the smallest slice that answers the questi
   3. show <Symbol> — the source of exactly ONE symbol (not the whole file)
   4. context <Symbol> — that symbol plus its callee signatures and call sites
 
-The tools listed here are the core set. Call `more` once to unlock thirteen \
-advanced ones — diff, insert, batch_edit, check, impact, callers, callees, \
+The tools listed here are the core set. Call `more` once to unlock fourteen \
+advanced ones — search, diff, insert, batch_edit, check, impact, callers, callees, \
 path, deps, shape, entries, tests, note — after which they behave like any \
 other tool for the rest of the session. Before changing code: deps / callers / \
 callees / path map imports and call chains; impact / tests / shape scope a \

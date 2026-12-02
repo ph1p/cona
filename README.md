@@ -23,15 +23,29 @@ symbol, and the index refreshes itself on every commit and edit.
 
 ## How it works
 
-1. **Index.** tree-sitter parses your code into symbols, stored in one SQLite
-   file per project under `~/.cona/`. Only changed files are reparsed.
-2. **Navigate.** The agent asks for symbols instead of files:
-   `tree → outline → show → edit`. A lookup costs tens of tokens, not thousands.
-3. **Redirect.** A hook catches a full read of a large file (or a broad grep for
-   a name) and points the agent at the cheaper query. It never blocks anything
-   else and always fails open.
-4. **Measure.** Every query logs what it returned vs. what grep-then-read would
-   have cost. `cona stats` and `cona ui` show that estimate per project.
+![How cona works: the agent asks through the CLI, MCP server or hooks; cona answers from a per-project SQLite index that git hooks and SessionStart keep fresh, and logs every answer for stats](docs/diagrams/how-it-works.svg)
+
+1. **The agent asks.** Three ways in, all backed by the same commands: the
+   `cona` CLI, the `cona mcp` server, and hooks. A PreToolUse hook catches a full
+   read of a large file (or a broad grep for a name) and answers with the
+   cheaper query instead. It never blocks anything else, always fails open, and
+   a repeated read goes through.
+2. **cona answers by symbol.** `tree → outline → show → edit`: a lookup costs
+   tens of tokens, not thousands. Before it touches a line number, cona checks
+   the file's mtime and size; a stale file is re-parsed on the spot, so the
+   answer is never off by a few lines. Writes (`edit`, `insert`, `rename`)
+   re-parse the result and refuse to save code that no longer parses.
+3. **The index stays fresh.** tree-sitter parses your code in parallel and
+   writes one SQLite file per project under `~/.cona/`, in a single
+   transaction. `cona setup`, git hooks (post-commit, post-merge,
+   post-checkout) and every agent session start trigger it; only changed files
+   are re-parsed.
+4. **Every answer is measured.** Each query logs what it returned against what
+   grep-then-read would have cost. `cona stats` and `cona ui` show the estimate;
+   `cona learn` turns repeated failed lookups into hints for the next session.
+
+What one redirected read looks like, step by step:
+[`docs/diagrams/lookup.svg`](docs/diagrams/lookup.svg).
 
 ## Does it actually save tokens?
 

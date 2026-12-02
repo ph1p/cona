@@ -58,7 +58,7 @@ Two Codex specifics worth knowing:
 | Component      | Effect                                                                     |
 | :------------- | :------------------------------------------------------------------------- |
 | **Skill**      | `/cona:cona` — the coarse→fine navigation workflow                          |
-| **MCP server** | 8 core tools + a `more` gate that unlocks 13 advanced ones                   |
+| **MCP server** | 8 core tools + a `more` gate that unlocks 14 advanced ones                   |
 | **PreToolUse** | Redirects a large full read or a broad identifier grep to cona              |
 | **PostToolUse**| Reindexes after edits, so symbol line ranges never go stale                  |
 | **SessionStart**| Indexes quietly and prints a repo-orientation map (most-referenced symbols) |

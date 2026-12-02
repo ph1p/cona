@@ -1,0 +1,26 @@
+import "./cona-theme.yu"
+
+title: One lookup, end to end
+subtitle: the agent reaches for a whole file; cona hands back one symbol
+
+sequence lookup "Read → redirect → show" [numbered] {
+  actor agent "Coding agent" [purple]
+  participant hook "PreToolUse hook" [cyan]
+  participant cona "cona" [cyan]
+  participant db "project index" [amber]
+  participant repo "your repo" [slate]
+
+  agent -> hook: Read src/indexer.rs (688 lines)
+  note hook: indexed · has symbols · no local edits · > 300 lines
+  hook --> agent: deny · try cona show reindex_file [amber]
+  --- the cheaper query ---
+  agent -> cona: cona show reindex_file
+  cona -> db: locate reindex_file
+  db --> cona: src/indexer.rs:561-618
+  cona -> repo: stat: mtime + size unchanged?
+  note cona, repo: stale → reindex that one file, locate again
+  cona -> repo: read lines 561-618
+  cona --> agent: 58 lines instead of 688
+  cona ..> cona: log usage + tokens saved
+  note agent, hook: repeat the same Read and it goes through
+}

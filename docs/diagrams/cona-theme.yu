@@ -1,0 +1,36 @@
+// cona house theme — matches the CLI's palette: dark terminal, cyan accent
+// (ui::heading / ui::cmd paint `1;36`), green = ok, amber = warn.
+export theme cona {
+  base: midnight
+  dark: true
+  background: "#0d1117"
+  font: "JetBrains Mono, SF Mono, Menlo, monospace"
+  font-size: 13
+  node-fill: "#161b22"
+  node-stroke: "#30363d"
+  node-text: "#e6edf3"
+  node-sub: "#8b949e"
+  group-fill: "#0f141b"
+  group-stroke: "#22d3ee"
+  group-text: "#22d3ee"
+  group-border: dashed
+  edge-color: "#6e7681"
+  edge-text: "#c9d1d9"
+  label-bg: "#0d1117"
+  title-color: "#22d3ee"
+  accent: "#22d3ee"
+  radius: 6
+  stroke-width: 1.5
+  edge-width: 1.5
+  shadow: none
+}
+
+// One colour per kind of thing, shared by every cona diagram.
+export .agent [color: purple, shape: pill]
+export .surface [color: cyan]
+export .core [color: "#22d3ee", fill: "#0f1e24", text: "#e6edf3"]
+export .store [color: amber, shape: cylinder]
+export .trigger [color: green, shape: hexagon]
+export .measure [color: pink]
+export .src [color: slate, shape: document]
+export theme: cona
