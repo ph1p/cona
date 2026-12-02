@@ -211,7 +211,9 @@ src/lang/        Language detection + tree-sitter symbol extraction: mod.rs
                  everything is a `call`, name = def/defp/defmodule arg), HEADING
                  (Markdown), DOCKER_FROM (stage = AS alias, else image_spec),
                  HCL_BLOCK (everything is a `block`; name = type + string labels
-                 via `.`, e.g. resource.aws_instance.web), NESTED (name is a
+                 via `.` in Terraform's reference form: aws_instance.web,
+                 var.region, module.vpc; `locals` entries = local.x via
+                 HCL_LOCAL), NESTED (name is a
                  known descendant kind behind wrappers — OCaml bindings, Julia
                  signature/type_head, SQL object_reference, Perl package_name,
                  ObjC method, Makefile target; per-language in nested_name).

@@ -226,7 +226,9 @@ pub fn open_project_db(root: &Path) -> Result<Connection> {
 ///    describe/it/test blocks (kind `test`).
 /// 6: JS/TS object-literal methods are kind `member` (class methods stay
 ///    `method`).
-const EXTRACT_VERSION: i64 = 6;
+/// 7: HCL blocks named by Terraform address (`aws_s3_bucket.logs`,
+///    `var.region`); `locals` entries are `local.x`.
+const EXTRACT_VERSION: i64 = 7;
 
 /// Open an already-built project index without creating files or migrating.
 /// Prefers durable storage, but also checks the sandbox fallback so

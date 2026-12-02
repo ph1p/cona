@@ -449,13 +449,13 @@ fn hcl_terraform_blocks() {
                module \"vpc\" { source = \"./vpc\" }\n\
                locals { x = 1 }\n";
     let q = quals("hcl", src);
-    assert!(
-        q.contains(&"resource.aws_instance.web".to_string()),
-        "{q:?}"
-    );
-    assert!(q.contains(&"variable.region".to_string()), "{q:?}");
+    // Terraform's own reference forms, so `show aws_instance.web` resolves
+    assert!(q.contains(&"aws_instance.web".to_string()), "{q:?}");
+    assert!(q.contains(&"var.region".to_string()), "{q:?}");
     assert!(q.contains(&"module.vpc".to_string()), "{q:?}");
-    assert!(q.contains(&"locals".to_string()), "{q:?}");
+    assert!(q.contains(&"local.x".to_string()), "{q:?}");
+    // only locals entries are symbols, not every attribute
+    assert!(!q.iter().any(|n| n.contains("ami")), "{q:?}");
     assert_eq!(lang::detect_lang("main.tf"), Some("hcl"));
     assert_eq!(lang::detect_lang("vars.tfvars"), Some("hcl"));
     assert_eq!(lang::detect_lang("config.hcl"), Some("hcl"));

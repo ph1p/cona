@@ -286,6 +286,8 @@ redirect on top.
 C#, Ruby, PHP, Kotlin, Swift, Scala, Elixir, Dart, Lua, Bash, CSS, TOML, YAML,
 Markdown, Zig, Haskell, OCaml, Julia, PowerShell, Objective-C, Protobuf, SQL,
 Perl, HCL/Terraform, Makefile, Dockerfile, XML, HTML.
+Terraform blocks are named the way code references them:
+`cona show aws_s3_bucket.logs`, `var.region`, `local.bucket_name`, `module.vpc`.
 
 **Search only:** JSON, Nix, Svelte, Astro, Vue, R, GraphQL, SCSS/Sass/Less.
 

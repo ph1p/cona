@@ -2,7 +2,7 @@
 //! `name_field`, plus the shared signature-line helper.
 
 use super::classify::{
-    DEF_CALL, DOCKER_FROM, FIRST_CHILD, FIXED_NAME, HCL_BLOCK, HEADING, HTML_ELEMENT, NESTED,
+    DEF_CALL, DOCKER_FROM, FIRST_CHILD, FIXED_NAME, HCL_BLOCK, HCL_LOCAL, HEADING, HTML_ELEMENT, NESTED,
     XML_ELEMENT,
 };
 use tree_sitter::Node;
@@ -287,7 +287,28 @@ fn hcl_block_name(node: Node, src: &str) -> Option<String> {
             _ => {}
         }
     }
-    (!parts.is_empty()).then(|| parts.join("."))
+    // Terraform addresses: name the block the way code references it, so
+    // `show aws_s3_bucket.logs` / `var.region` resolve. `locals {}` is no
+    // symbol itself — its entries are (`local.x`, HCL_LOCAL).
+    match parts.first().map(String::as_str) {
+        None => None,
+        Some("locals") if parts.len() == 1 => None,
+        Some("resource") if parts.len() == 3 => Some(parts[1..].join(".")),
+        Some("variable") if parts.len() == 2 => Some(format!("var.{}", parts[1])),
+        _ => Some(parts.join(".")),
+    }
+}
+
+/// HCL `locals { x = … }` entry → `local.x` (how Terraform code reads it).
+/// Attributes of any other block are no symbols.
+fn hcl_local_name(node: Node, src: &str) -> Option<String> {
+    let block = node.parent().filter(|b| b.kind() == "body")?.parent()?;
+    let kw = child_of_kind(block, &["identifier"])?;
+    if block.kind() != "block" || node_text(kw, src)? != "locals" {
+        return None;
+    }
+    let name = node_text(child_of_kind(node, &["identifier"])?, src)?;
+    Some(format!("local.{name}"))
 }
 
 /// Markdown heading text: the `inline` child for atx headings, else first line.
@@ -330,6 +351,9 @@ pub(crate) fn node_name(node: Node, src: &str, field: &str, lang: &str) -> Optio
     }
     if field == HCL_BLOCK {
         return hcl_block_name(node, src);
+    }
+    if field == HCL_LOCAL {
+        return hcl_local_name(node, src);
     }
     if field == DOCKER_FROM {
         // alias (`AS build`) wins; else the image spec (`alpine`)

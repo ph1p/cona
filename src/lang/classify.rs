@@ -268,6 +268,7 @@ pub(crate) fn classify(lang: &str, node_kind: &str) -> Option<(&'static str, boo
         // every construct is a `block`; name = type + labels (HCL_BLOCK)
         "hcl" => match node_kind {
             "block" => Some(("block", false, HCL_BLOCK)),
+            "attribute" => Some(("const", false, HCL_LOCAL)),
             _ => None,
         },
         _ => None,
@@ -299,9 +300,12 @@ pub(crate) const NESTED: &str = "\0nested";
 /// (`FROM x AS build` → `build`), else the image spec.
 pub(crate) const DOCKER_FROM: &str = "\0dockerfrom";
 /// HCL/Terraform: block type plus string labels joined by `.`
-/// (`resource "aws_instance" "web"` → `resource.aws_instance.web`); unlabeled
-/// blocks (`locals {}`) yield just the type.
+/// (`module "vpc"` → `module.vpc`), unlabeled blocks yield just the type.
+/// Terraform's reference forms win: `resource "aws_instance" "web"` →
+/// `aws_instance.web`, `variable "region"` → `var.region`.
 pub(crate) const HCL_BLOCK: &str = "\0hclblock";
+/// HCL attribute: a symbol only inside `locals {}`, named `local.<name>`.
+pub(crate) const HCL_LOCAL: &str = "\0hcllocal";
 /// Anonymous declarations whose kind IS their name (Swift `init`/`deinit`/
 /// `subscript`): node kind minus `_declaration`, so `Foo.init` is addressable.
 pub(crate) const FIXED_NAME: &str = "\0fixedname";
