@@ -450,6 +450,47 @@ pub fn cmd_edit_range(
 /// SYMBOL (`--before`/`--after`) or an absolute position (`--at <file> <line>`,
 /// 0 = prepend, past-EOF = append); `--at` also works on fresh/empty files.
 /// Whole-file syntax is re-verified.
+/// `replace <file> OLD NEW [OLD NEW …]`: several text replacements in ONE file,
+/// applied in order, syntax-verified once, written all-or-nothing. The shape
+/// agents reach for sed/python for (many small sites in one big file), with
+/// the same safety as `edit`: each OLD must be unique unless `all`.
+pub fn cmd_replace(
+    root: &Path,
+    conn: &Connection,
+    file: &str,
+    pairs: &[(String, String)],
+    all: bool,
+    force: bool,
+) -> Result<String> {
+    if pairs.is_empty() {
+        bail!("no replacements — pass OLD NEW pairs, or pipe a JSON array of {{\"old\", \"new\"}}");
+    }
+    let abs = project_path(root, file)?;
+    let original = std::fs::read_to_string(&abs).with_context(|| format!("cannot read {file}"))?;
+    let (new_src, counts) = editing::replace_pairs(&original, pairs, all)
+        .map_err(|e| anyhow!("{file}: {e} — nothing written"))?;
+    if new_src == original {
+        return Ok(format!(
+            "{file}: replacements change nothing, file unchanged\n"
+        ));
+    }
+    write_verified(root, file, Some(&original), &new_src, force)?;
+    let n = indexer::reindex_file(root, conn, file)
+        .context("replace committed source, but index refresh failed")?;
+    let sites: usize = counts.iter().sum();
+    let verified = if force {
+        "syntax NOT checked (--force)"
+    } else {
+        "syntax OK"
+    };
+    Ok(format!(
+        "replaced {} pair{} ({sites} site{}) in {file}, re-indexed {n} symbols, {verified}\n",
+        pairs.len(),
+        if pairs.len() == 1 { "" } else { "s" },
+        if sites == 1 { "" } else { "s" },
+    ))
+}
+
 pub fn cmd_insert(
     root: &Path,
     conn: &Connection,

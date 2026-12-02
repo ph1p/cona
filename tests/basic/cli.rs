@@ -345,6 +345,94 @@ fn grep_and_outline_read_a_git_revision() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// `replace` applies several OLD NEW pairs to one file in one call: in order,
+// syntax-verified, all-or-nothing; a non-unique OLD or a parse error writes
+// nothing. Multi-line pairs come as JSON on stdin.
+#[test]
+fn replace_applies_pairs_all_or_nothing() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let dir = std::env::temp_dir().join(format!("cona-replace-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    let src = "fn a() {\n    let x = 1;\n}\nfn b() { let x = 1; }\n";
+    std::fs::write(dir.join("l.rs"), src).unwrap();
+    let run = |args: &[&str], stdin: Option<&str>| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_cona"))
+            .args(args)
+            .env("CONA_DATA_DIR", dir.join(".cona-data"))
+            .env("CONA_NO_STATS", "1")
+            .current_dir(&dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = c.stdin.take().unwrap();
+        input.write_all(stdin.unwrap_or("").as_bytes()).unwrap();
+        drop(input);
+        let out = c.wait_with_output().unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    let read = || std::fs::read_to_string(dir.join("l.rs")).unwrap();
+
+    let dup = run(&["replace", "l.rs", "let x = 1;", "let x = 2;"], None);
+    assert!(
+        dup.contains("occurs 2×") && dup.contains("nothing written"),
+        "{dup}"
+    );
+    let broken = run(
+        &[
+            "replace",
+            "l.rs",
+            "fn b()",
+            "fn c()",
+            "let x = 1; }",
+            "let x = (",
+        ],
+        None,
+    );
+    assert!(broken.contains("syntax error"), "{broken}");
+    assert_eq!(
+        read(),
+        src,
+        "a refused replace must leave the file as it was"
+    );
+
+    let ok = run(
+        &[
+            "replace",
+            "l.rs",
+            "fn b()",
+            "fn c()",
+            "--all",
+            "let x = 1;",
+            "let x = 2;",
+        ],
+        None,
+    );
+    assert!(
+        ok.contains("replaced 2 pairs (3 sites)") && ok.contains("syntax OK"),
+        "{ok}"
+    );
+    assert_eq!(
+        read(),
+        "fn a() {\n    let x = 2;\n}\nfn c() { let x = 2; }\n"
+    );
+
+    let json = r#"[{"old": "fn a() {\n", "new": "fn a() {\n    // hi\n"}]"#;
+    let multi = run(&["replace", "l.rs"], Some(json));
+    assert!(multi.contains("replaced 1 pair (1 site)"), "{multi}");
+    assert!(read().starts_with("fn a() {\n    // hi\n"), "{}", read());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `--read-only` cannot refresh the index, so it must never serve stale line
 /// numbers as current (invariant 2). `show` fails naming the file and the fix
 /// (not rusqlite's "attempt to write a readonly database"); `outline` labels

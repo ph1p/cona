@@ -603,6 +603,19 @@ fn run() -> Result<()> {
                 Ok((cmd_rename(&root, conn, symbol, new_name, *force)?, 0))
             })?;
         }
+        Cmd::Edit(EditCmd::Replace(a)) | Cmd::ReplaceFlat(a) => {
+            let ReplaceArgs {
+                file,
+                pairs,
+                all,
+                force,
+            } = a;
+            let pairs = replace_pairs_arg(pairs)?;
+            let file = cona::commands::repo_relative(file);
+            queried(&root, t0, "replace", &file, |conn| {
+                Ok((cmd_replace(&root, conn, &file, &pairs, *all, *force)?, 0))
+            })?;
+        }
         Cmd::Project(Project::Stats(a)) | Cmd::StatsFlat(a) => {
             let StatsArgs {
                 project,
@@ -901,6 +914,38 @@ fn parse_range(s: &str) -> Result<(usize, usize)> {
 }
 
 /// Read replacement/insert source from a file, or stdin when no file is given.
+/// `replace`'s pairs: positional OLD NEW … , or (none given) a JSON array of
+/// `{"old", "new"}` on stdin — the form for multi-line text.
+fn replace_pairs_arg(args: &[String]) -> Result<Vec<(String, String)>> {
+    if !args.is_empty() {
+        if args.len() % 2 == 1 {
+            anyhow::bail!(
+                "odd number of arguments after the file ({}) — replace takes OLD NEW pairs (`--` before an OLD that starts with '-')",
+                args.len()
+            );
+        }
+        return Ok(args
+            .chunks(2)
+            .map(|c| (c[0].clone(), c[1].clone()))
+            .collect());
+    }
+    #[derive(serde::Deserialize)]
+    struct Pair {
+        old: String,
+        new: String,
+    }
+    if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        anyhow::bail!(
+            "no replacements — pass OLD NEW pairs, or pipe a JSON array of {{\"old\", \"new\"}}"
+        );
+    }
+    let raw = read_replacement(None)?;
+    let pairs: Vec<Pair> = serde_json::from_str(&raw).map_err(|e| {
+        anyhow::anyhow!("stdin is not a JSON array of {{\"old\": …, \"new\": …}}: {e}")
+    })?;
+    Ok(pairs.into_iter().map(|p| (p.old, p.new)).collect())
+}
+
 fn read_replacement(file: Option<&str>) -> Result<String> {
     use std::io::Read;
     match file {

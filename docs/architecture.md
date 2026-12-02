@@ -128,7 +128,11 @@ src/commands/    cmd_* implementations, split by concern:
                           claim that an impacted name represents a failure.
                  mutate.rs edit / edit --range / insert (--before/--after <Sym>
                           OR --at <file> <line>, incl. new/empty file) / note /
-                          rename. write_verified = THE shared syntax-verify +
+                          rename / replace (OLD NEW pairs in one file,
+                          editing::replace_pairs: in order, each OLD unique
+                          unless --all, one verify, all-or-nothing; pairs via
+                          argv or a JSON array on stdin for multi-line text).
+                          write_verified = THE shared syntax-verify +
                           write gate for all edit paths (invariant 3)
                           and verify_source supplies rename's same syntax rule.
                           Mutations exclusively create short sibling stages

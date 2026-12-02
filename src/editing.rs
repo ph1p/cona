@@ -98,9 +98,85 @@ pub fn splice_insert_spaced(src: &str, at: usize, code: &str) -> String {
     join_lines(pieces, had_trailing_nl, src.contains("\r\n"))
 }
 
+/// Apply `(old, new)` text replacements to `src` in order, each against the
+/// result of the previous one. Without `all`, every `old` must occur exactly
+/// once — zero or several hits fail the whole batch with the pair's number, so
+/// a replace never lands somewhere unintended. A CRLF source matches and
+/// writes `\n` in a pair as `\r\n`. Returns the new text and the hit count of
+/// each pair.
+pub fn replace_pairs(
+    src: &str,
+    pairs: &[(String, String)],
+    all: bool,
+) -> Result<(String, Vec<usize>), String> {
+    let crlf = src.contains("\r\n");
+    let fix = |s: &str| {
+        if crlf && !s.contains('\r') {
+            s.replace('\n', "\r\n")
+        } else {
+            s.to_string()
+        }
+    };
+    let mut out = src.to_string();
+    let mut counts = Vec::with_capacity(pairs.len());
+    for (i, (old, new)) in pairs.iter().enumerate() {
+        if old.is_empty() {
+            return Err(format!("pair {}: empty search text", i + 1));
+        }
+        let (old, new) = (fix(old), fix(new));
+        let n = out.matches(old.as_str()).count();
+        let shown: String = old.trim().chars().take(60).collect();
+        match n {
+            0 => return Err(format!("pair {}: '{shown}' not found", i + 1)),
+            n if n > 1 && !all => {
+                return Err(format!(
+                "pair {}: '{shown}' occurs {n}× — add surrounding text to make it unique, or --all",
+                i + 1
+            ))
+            }
+            _ => {}
+        }
+        out = out.replace(old.as_str(), &new);
+        counts.push(n);
+    }
+    Ok((out, counts))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn p(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn replace_pairs_apply_in_order() {
+        let (s, n) = replace_pairs("a b c", &p(&[("a", "x"), ("x b", "y")]), false).unwrap();
+        assert_eq!((s.as_str(), n), ("y c", vec![1, 1]));
+    }
+
+    #[test]
+    fn replace_pairs_refuse_missing_and_duplicate_unless_all() {
+        assert!(replace_pairs("a a", &p(&[("a", "b")]), false)
+            .unwrap_err()
+            .contains("occurs 2×"));
+        assert!(replace_pairs("a", &p(&[("a", "b"), ("z", "y")]), false)
+            .unwrap_err()
+            .starts_with("pair 2"));
+        assert!(replace_pairs("a", &p(&[("", "y")]), false).is_err());
+        let (s, n) = replace_pairs("a a", &p(&[("a", "b")]), true).unwrap();
+        assert_eq!((s.as_str(), n), ("b b", vec![2]));
+    }
+
+    #[test]
+    fn replace_pairs_match_lf_text_in_a_crlf_source() {
+        let (s, _) = replace_pairs("x\r\ny\r\n", &p(&[("x\ny", "a\nb")]), false).unwrap();
+        assert_eq!(s, "a\r\nb\r\n");
+    }
 
     #[test]
     fn replaces_middle() {

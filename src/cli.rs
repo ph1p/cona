@@ -437,6 +437,21 @@ pub struct DepsArgs {
 }
 
 #[derive(clap::Args)]
+pub struct ReplaceArgs {
+    /// File to change (project-relative)
+    pub file: String,
+    /// OLD NEW pairs, applied in order. None: a JSON array of
+    /// {"old": …, "new": …} is read from stdin (for multi-line text)
+    pub pairs: Vec<String>,
+    /// Replace every occurrence (default: each OLD must occur exactly once)
+    #[arg(long)]
+    pub all: bool,
+    /// Skip syntax verification
+    #[arg(long)]
+    pub force: bool,
+}
+
+#[derive(clap::Args)]
 pub struct RenameArgs {
     /// Symbol (Name or Parent.Name) — must be unambiguous
     pub symbol: String,
@@ -704,7 +719,7 @@ pub enum Inspect {
     Path(PathArgs),
 }
 
-/// Change the code: edit, insert, rename, annotate, verify.
+/// Change the code: edit, insert, replace, rename, annotate, verify.
 #[derive(Subcommand)]
 pub enum EditCmd {
     /// Replace the body of a symbol; verifies syntax, rolls back on error
@@ -713,6 +728,8 @@ pub enum EditCmd {
     Insert(InsertArgs),
     /// Rename a symbol project-wide: identifier-exact, syntax-verified, all-or-nothing
     Rename(RenameArgs),
+    /// Several text replacements in ONE file (OLD NEW pairs), syntax-verified, all-or-nothing
+    Replace(ReplaceArgs),
     /// Attach a persistent note to a symbol (no text: list; --rm <id>: delete)
     Note(NoteArgs),
     /// Syntax-check a file (tree-sitter parse only, NOT a compiler); no FILE = all changed vs HEAD
@@ -859,6 +876,8 @@ pub enum Cmd {
     InsertFlat(InsertArgs),
     #[command(name = "rename", hide = true)]
     RenameFlat(RenameArgs),
+    #[command(name = "replace", hide = true)]
+    ReplaceFlat(ReplaceArgs),
     #[command(name = "note", hide = true)]
     NoteFlat(NoteArgs),
     #[command(name = "check", hide = true)]

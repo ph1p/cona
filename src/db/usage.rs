@@ -249,5 +249,5 @@ pub fn baseline_tokens(line_lens: &[usize], hits: &[usize]) -> i64 {
 /// Maintenance rows (index/edit/hook:*) carry no savings — kept out of the
 /// savings table, shown as a compact one-liner.
 pub fn is_maintenance_cmd(cmd: &str) -> bool {
-    matches!(cmd, "index" | "edit" | "rename" | "note") || cmd.starts_with("hook:")
+    matches!(cmd, "index" | "edit" | "replace" | "rename" | "note") || cmd.starts_with("hook:")
 }

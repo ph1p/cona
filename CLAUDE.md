@@ -6,7 +6,7 @@ Token-efficient code-navigation CLI for AI agents. Rust + tree-sitter + SQLite.
 
 ```sh
 cargo build --release        # → target/release/cona
-cargo test                   # 398 tests (AR=/usr/bin/ar if Homebrew binutils' GNU ar is on PATH — it breaks the build.rs archives): unit (db, deps, diffmap, editing, entries, fuzzy, gitmap, graph, hook, install, lang, mcp, resolve, ui) + integration (tests/basic/, incl. MCP handshake)
+cargo test                   # 402 tests (AR=/usr/bin/ar if Homebrew binutils' GNU ar is on PATH — it breaks the build.rs archives): unit (db, deps, diffmap, editing, entries, fuzzy, gitmap, graph, hook, install, lang, mcp, resolve, ui) + integration (tests/basic/, incl. MCP handshake)
 cd src/resolve-helper && cargo build --release   # → cona-resolve-helper (separate crate, own tree-sitter 0.24 runtime)
 ```
 
@@ -44,7 +44,7 @@ src/commands/    cmd_* impls: mod.rs (shared helpers + `defaults` = THE limits +
                  the `--path` policy), query/ (one file per read command:
                  tree/outline/find/show/refs/context/diff/grep; rev.rs = outline/grep
                  `--rev`: blobs from git, parsed on the spot, index untouched), mutate.rs
-                 (edit/insert/note/rename + write_verified), insight.rs,
+                 (edit/insert/note/rename/replace + write_verified), insight.rs,
                  history.rs, callgraph.rs, stats.rs, mcp_server.rs,
                  learn.rs (failed lookups → fix; feeds SessionStart hints),
                  discover.rs (Claude transcripts → missed cona chances),
@@ -396,7 +396,9 @@ build output), so it replaces the generic read-the-file / grep-the-tree habit:
 - Orienting in an unknown repo → `cona tree --rank`.
 
 Whole-file reads are for files you are about to rewrite, unindexed files, and
-non-code (docs, configs, data). `cona edit <Sym>` writes syntax-verified.
+non-code (docs, configs, data). `cona edit <Sym>` writes syntax-verified;
+`cona replace <file> OLD NEW [OLD NEW …]` makes several text edits in one file
+(each OLD unique, all-or-nothing) — not sed/python.
 
 `<Sym>` = `Name`, `Parent.Name`, or `file.rs:Name` — quote paths with `[`
 (`'app/[id]/page.tsx:Name'`), the shell globs them. Index auto-refreshes;
