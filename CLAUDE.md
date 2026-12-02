@@ -6,7 +6,7 @@ Token-efficient code-navigation CLI for AI agents. Rust + tree-sitter + SQLite.
 
 ```sh
 cargo build --release        # → target/release/cona
-cargo test                   # 402 tests (AR=/usr/bin/ar if Homebrew binutils' GNU ar is on PATH — it breaks the build.rs archives): unit (db, deps, diffmap, editing, entries, fuzzy, gitmap, graph, hook, install, lang, mcp, resolve, ui) + integration (tests/basic/, incl. MCP handshake)
+cargo test                   # 407 tests (AR=/usr/bin/ar if Homebrew binutils' GNU ar is on PATH — it breaks the build.rs archives): unit (db, deps, diffmap, editing, entries, fuzzy, gitmap, graph, hook, install, lang, mcp, receiver, resolve, ui) + integration (tests/basic/, incl. MCP handshake)
 cd src/resolve-helper && cargo build --release   # → cona-resolve-helper (separate crate, own tree-sitter 0.24 runtime)
 ```
 
@@ -80,6 +80,8 @@ src/entries.rs   Pure heuristics for entries/tests
 src/fuzzy.rs     fuzzy_score — find's fallback ranking
 src/search.rs    Pure lexical ranking for `search` (behavior → symbols)
 src/diffmap.rs   Pure diff helpers (parse_unified/overlaps/has_uncovered)
+src/receiver.rs  Pure receiver-type hint (`x: T`, `T(…)`, `self`) — narrows the
+                 `refs T.m` by-name fallback; drops only provably-other types
 src/resolve.rs   Optional stack-graphs tier (fail-open), separate helper binary
 src/hook/        PreToolUse/PostToolUse/PreCompact hooks (PreCompact answered in
                  main.rs — needs index counts, emits context not a decision;
@@ -333,8 +335,9 @@ binary-download path prints its own next-steps heredoc — keep the two in sync.
 - `callees`/`path` follow call positions only: callbacks (`map(f)`) create no
   callee edge (caller side sees them).
 - Arity disambiguation (rule 4 in narrow_by_scope, SHIPPED) separates same-named
-  defs of differing param count. Phase 2: receiver-type hints (real `x.foo()`
-  type resolution).
+  defs of differing param count. Receiver-type hints (receiver.rs, SHIPPED)
+  narrow only the `refs T.m` fallback when no site names T; real `x.foo()` type
+  resolution elsewhere = LSP.
 - stack-graphs tier (resolve.rs, SHIPPED — details in Architecture) separates
   same-arity same-named defs. Open subtleties: (line,name) addressing can't
   separate two same-name calls on ONE line; rust.tsg covers inherent methods

@@ -87,7 +87,9 @@ src/commands/    cmd_* implementations, split by concern:
                           symbol-less file (barrel) prints it whole (≤60
                           lines) or its export lines (`symbolless`). refs on
                           `T.m` with zero resolved sites falls back to `m` by
-                          name with an `·ambiguous` banner.
+                          name with an `·ambiguous` banner; sites whose
+                          receiver provably has ANOTHER type defining its own
+                          `m` (receiver.rs) are left out, counted in the banner.
                           rev.rs: grep/outline `--rev` — ls-tree + ONE
                           `cat-file --batch`, blobs parsed on the spot (no
                           index rows, so locate_fresh does not apply); same
@@ -392,6 +394,12 @@ src/fuzzy.rs     fuzzy_score — fallback ranking for find when exact+LIKE empty
 src/diffmap.rs   Pure, tested diff helpers for diff: parse_unified (git hunks →
                  line ranges), overlaps, has_uncovered (keep container when its
                  own lines changed)
+src/receiver.rs  Pure, textual receiver-type hint for the `refs T.m` fallback:
+                 site_type reads `T(…).m`, `new T(…).m`, `T.m`, `self`/`this`
+                 (= enclosing type) and `x: T` / `x = T(…)` declarations (nearest
+                 above, else the single one below). A hint, not resolution: refs
+                 drops a site only when the type is proven, differs from T, and
+                 defines its own `m` (no inheritance false-drops); unknown stays.
 src/resolve.rs   Optional semantic resolution tier (fail-open): spawns
                  cona-resolve-helper (src/resolve-helper/, own tree-sitter
                  0.24 runtime via stack-graphs — NOT in the workspace, excluded

@@ -31,6 +31,9 @@ impl RefsShape {
     }
 }
 
+/// Site filter: (file, line, line text, enclosing symbol, file source) → keep.
+type Keep<'a> = &'a dyn Fn(&str, usize, &str, &str, &str) -> bool;
+
 #[allow(clippy::too_many_arguments)]
 pub fn cmd_refs(
     root: &Path,
@@ -41,6 +44,43 @@ pub fn cmd_refs(
     tests: bool,
     shape: RefsShape,
     json: bool,
+) -> Result<(String, i64)> {
+    let all = |_: &str, _: usize, _: &str, _: &str, _: &str| true;
+    refs_where(
+        root,
+        conn,
+        name,
+        limit,
+        path_filter,
+        tests,
+        shape,
+        json,
+        &all,
+    )
+}
+
+/// The types (last segment of the parent) that define a member `method`.
+fn types_defining(conn: &Connection, method: &str) -> Result<HashSet<String>> {
+    let mut st =
+        conn.prepare("SELECT DISTINCT parent FROM symbols WHERE name = ?1 AND parent IS NOT NULL")?;
+    let rows = st.query_map([method], |r| r.get::<_, String>(0))?;
+    Ok(rows
+        .filter_map(|r| r.ok())
+        .map(|p| p.rsplit(['.', ':']).next().unwrap_or(&p).to_string())
+        .collect())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn refs_where(
+    root: &Path,
+    conn: &Connection,
+    name: &str,
+    limit: usize,
+    path_filter: Option<&str>,
+    tests: bool,
+    shape: RefsShape,
+    json: bool,
+    keep: Keep,
 ) -> Result<(String, i64)> {
     // -l/-c summarize every site: a limit would make the counts lie.
     let limit = if shape.per_site() { limit } else { usize::MAX };
@@ -84,7 +124,7 @@ pub fn cmd_refs(
         name,
         None,
         path_filter,
-        |rel, ln, _, _, fsrc| {
+        |rel, ln, enclosing, _, fsrc| {
             if rel != cur_file {
                 flush(&cur_lens, &cur_lns, cur_test);
                 cur_file = rel.to_string();
@@ -96,12 +136,15 @@ pub fn cmd_refs(
                 cur_lns.clear();
             }
             let ln = ln as usize;
-            cur_lns.push(ln);
             let text = cur_offsets
                 .get(ln - 1)
                 .and_then(|&st| fsrc[st..].lines().next())
                 .unwrap_or("")
                 .trim();
+            if !keep(rel, ln, text, enclosing, fsrc) {
+                return true;
+            }
+            cur_lns.push(ln);
             let wins = if cur_test { &mut test_w } else { &mut prod_w };
             if ctx > 0 && wins.len() < limit {
                 let lo = ln.saturating_sub(ctx).max(1);
@@ -136,7 +179,17 @@ pub fn cmd_refs(
         // zero sites from an index that lists vanished files is no answer:
         // the files that replaced them were never scanned
         if rewalk_if_vanished(root, conn) {
-            let (body, b) = cmd_refs(root, conn, name, limit, path_filter, tests, shape, json)?;
+            let (body, b) = refs_where(
+                root,
+                conn,
+                name,
+                limit,
+                path_filter,
+                tests,
+                shape,
+                json,
+                keep,
+            )?;
             return Ok(if json {
                 (body, b)
             } else {
@@ -145,13 +198,40 @@ pub fn cmd_refs(
         }
         let tail = db::name_tail(name);
         if tail != name && !tail.is_empty() {
-            let (body, b) = cmd_refs(root, conn, tail, limit, path_filter, tests, shape, json)?;
+            // Drop the sites whose receiver provably has ANOTHER type that
+            // defines its own `tail` (`o.prune()` with `let o = Other()`);
+            // an unprovable receiver stays. Hint, not resolution (receiver.rs).
+            let owner = name[..name.len() - tail.len()].trim_end_matches(['.', ':']);
+            let owner = owner.rsplit(['.', ':']).next().unwrap_or(owner);
+            let definers = types_defining(conn, tail)?;
+            let dropped = std::cell::Cell::new(0usize);
+            let other_type = |_: &str, ln: usize, text: &str, enclosing: &str, fsrc: &str| {
+                let t = crate::receiver::site_type(text, tail, fsrc, ln, enclosing);
+                let other = t.is_some_and(|t| t != owner && definers.contains(&t));
+                dropped.set(dropped.get() + usize::from(other));
+                !other
+            };
+            let (body, b) = refs_where(
+                root,
+                conn,
+                tail,
+                limit,
+                path_filter,
+                tests,
+                shape,
+                json,
+                &other_type,
+            )?;
             if json || body.starts_with("no references") {
                 return Ok((body, b));
             }
+            let skipped = match dropped.get() {
+                0 => String::new(),
+                n => format!(", {n} on another receiver type left out"),
+            };
             return Ok((
                 format!(
-                    "no site resolved to '{name}' — sites of '{tail}' by name (·ambiguous: any receiver):\n{body}"
+                    "no site resolved to '{name}' — sites of '{tail}' by name{skipped} (·ambiguous: untyped receivers):\n{body}"
                 ),
                 b,
             ));

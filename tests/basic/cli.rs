@@ -1589,3 +1589,24 @@ fn locator_and_miss_hints_reach_the_code() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// `refs T.m` with no site naming T falls back to `m` by name, minus the sites
+// whose receiver is provably another type that defines its own `m`.
+#[test]
+fn refs_fallback_drops_sites_on_another_receiver_type() {
+    let dir = temp_project(
+        "receiver",
+        &[(
+            "a.swift",
+            "final class AgentInbox {\n    func prune(before: Int) {}\n}\nfinal class Other {\n    func prune() {}\n}\nstruct User {\n    let inbox: AgentInbox\n    func run() {\n        inbox.prune(before: 1)\n        let o = Other()\n        o.prune()\n        AgentInbox().prune(before: 2)\n        mystery().prune()\n    }\n}\n",
+        )],
+    );
+    run_in(&dir, &["index"]);
+    let (ok, out) = run_in(&dir, &["refs", "AgentInbox.prune"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("2 on another receiver type left out"), "{out}");
+    for kept in ["  2:", "  10:", "  13:", "  14:"] {
+        assert!(out.contains(kept), "missing {kept}: {out}");
+    }
+    assert!(!out.contains("  5:") && !out.contains("  12:"), "{out}");
+}

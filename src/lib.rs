@@ -13,6 +13,7 @@ pub mod indexer;
 pub mod install;
 pub mod lang;
 pub mod mcp;
+pub mod receiver;
 pub mod resolve;
 pub mod search;
 pub mod ui;
