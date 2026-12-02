@@ -18,7 +18,7 @@ exclude = [".claude/", ".github/", "AGENTS.md", "CLAUDE.md", "src/resolve-helper
 
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 tree-sitter = "0.26"
 # Already in the lock file transitively via tree-sitter — a direct dependency
 # costs no new crates and no extra compile time.
@@ -40,11 +40,11 @@ sha2 = "0.11"
 dirs = "7"
 anyhow = "1"
 ratatui = "0.30"
-notify = "8"
+notify = "9"
 tree-sitter-css = "0.25.0"
 tree-sitter-ruby = "0.23.1"
 tree-sitter-php = "0.25"
-tree-sitter-c-sharp = "0.23.5"
+tree-sitter-c-sharp = "0.24"
 tree-sitter-kotlin-ng = "1.1.0"
 tree-sitter-swift = "0.7.1"
 tree-sitter-bash = "0.25.0"

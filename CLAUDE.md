@@ -10,11 +10,12 @@ cargo test                   # 408 tests (AR=/usr/bin/ar if Homebrew binutils' G
 cd src/resolve-helper && cargo build --release   # → cona-resolve-helper (separate crate, own tree-sitter 0.24 runtime)
 ```
 
-Deps current (clap 4.6, rusqlite 0.41, tree-sitter 0.26 + grammars 0.24–0.26,
-ratatui 0.30, dirs 7, sha2 0.11, ignore 0.4, notify 8; tree-sitter 0.27 blocked:
+Deps current (clap 4.6, rusqlite 0.43, tree-sitter 0.26 + grammars 0.24–0.26,
+ratatui 0.30, dirs 7, sha2 0.11, ignore 0.4, notify 9; tree-sitter 0.27 blocked:
 tree-sitter-perl 1.1.2 hard-depends on runtime 0.26 (`links`), cc held at 1.2 by
 tree-sitter-sequel `~1.2`), caret ranges in `Cargo.toml` (no `=` pins),
-rustc 1.95. Supply-chain rule: `Cargo.lock` avoids releases <7 days old — after
+rustc 1.95. Helper: tree-sitter-rust held at 0.23 — 0.24 renames nodes
+`rust.tsg` matches, and every request fails "no TSG rules for language". Supply-chain rule: `Cargo.lock` avoids releases <7 days old — after
 `cargo update`, roll back via `cargo update -p <crate> --precise <older>` + `cargo test`.
 
 ## Commits & Releases
