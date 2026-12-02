@@ -7,43 +7,82 @@
 //! marked ambiguous. Full typing is an LSP's job (CLAUDE.md, Known limits).
 
 use regex::Regex;
+use std::collections::HashMap;
 
-/// The type a site's `method` is called on, when the text proves it.
-/// `container` = the type enclosing the site (`User` for `User.run`), used for
-/// `self.m()`/`this.m()` and for a definition line of `X.method`.
-pub fn site_type(
-    line: &str,
-    method: &str,
-    src: &str,
-    ln: usize,
-    enclosing: &str,
-) -> Option<String> {
-    let container = enclosing.rsplit_once('.').map(|(c, _)| c);
+/// Site typing over many sites: each file's declarations of a receiver name
+/// are scanned once, not once per site (sites arrive grouped by file).
+#[derive(Default)]
+pub struct Receivers {
+    file: String,
+    /// receiver name → (1-based line, declared type), in file order
+    decls: HashMap<String, Vec<(usize, String)>>,
+}
+
+impl Receivers {
+    /// The type a site's `method` is called on in `file`, when the text
+    /// proves it. `enclosing` = the symbol around the site (`User.run`): its
+    /// parent types `self.m()`/`this.m()` and a definition line of `X.method`.
+    pub fn site_type(
+        &mut self,
+        file: &str,
+        line: &str,
+        method: &str,
+        src: &str,
+        ln: usize,
+        enclosing: &str,
+    ) -> Option<String> {
+        let ident = match receiver(line, method, enclosing)? {
+            Receiver::Type(t) => return Some(t),
+            Receiver::Value(ident) => ident,
+        };
+        if self.file != file {
+            self.file = file.to_string();
+            self.decls.clear();
+        }
+        let decls = self
+            .decls
+            .entry(ident.to_string())
+            .or_insert_with(|| declarations(src, ident));
+        nearest(decls, ln)
+    }
+}
+
+enum Receiver<'a> {
+    /// the line itself names the type
+    Type(String),
+    /// a value whose declaration has to be found
+    Value(&'a str),
+}
+
+fn receiver<'a>(line: &'a str, method: &str, enclosing: &str) -> Option<Receiver<'a>> {
+    let (container, member) = match enclosing.rsplit_once('.') {
+        Some((c, m)) => (Some(last_segment(c)), m),
+        None => (None, ""),
+    };
     let Some(dot) = call_dot(line, method) else {
         // no `.method` on the line: inside `X.method` itself this is its
         // definition (or a bare recursive call) — both belong to X
-        return match enclosing.rsplit_once('.') {
-            Some((parent, m)) if m == method => Some(last_segment(parent).to_string()),
-            _ => None,
-        };
+        return container
+            .filter(|_| member == method)
+            .map(|c| Receiver::Type(c.to_string()));
     };
     let recv = line[..dot].trim_end_matches(['?', '!']);
     if let Some(open) = recv.strip_suffix(')').and_then(matching_open) {
         // `T(…).m()` / `new T(…).m()`: a constructor call names the type
         let callee = trailing_ident(&recv[..open]);
-        return is_type_name(callee).then(|| callee.to_string());
+        return is_type_name(callee).then(|| Receiver::Type(callee.to_string()));
     }
     let ident = trailing_ident(recv);
     if ident.is_empty() {
         return None;
     }
     if ident == "self" || ident == "this" {
-        return container.map(|c| last_segment(c).to_string());
+        return container.map(|c| Receiver::Type(c.to_string()));
     }
     if is_type_name(ident) {
-        return Some(ident.to_string()); // `T.m()` — static / type-level call
+        return Some(Receiver::Type(ident.to_string())); // `T.m()` — static / type-level call
     }
-    declared_type(src, ident, ln)
+    Some(Receiver::Value(ident))
 }
 
 /// Byte offset of the `.` before the first `method` called through a receiver.
@@ -95,7 +134,8 @@ fn trailing_ident(s: &str) -> &str {
     &s[start..]
 }
 
-fn last_segment(q: &str) -> &str {
+/// `a.b.C` / `a::C` → `C`.
+pub(crate) fn last_segment(q: &str) -> &str {
     q.rsplit(['.', ':']).next().unwrap_or(q)
 }
 
@@ -105,35 +145,37 @@ fn is_type_name(s: &str) -> bool {
     s.chars().next().is_some_and(char::is_uppercase)
 }
 
-/// The type `ident` is declared with in `src`: the nearest declaration above
-/// line `ln` (1-based), else the only one below. Two differing declarations
-/// below and none above = unknown.
-fn declared_type(src: &str, ident: &str, ln: usize) -> Option<String> {
+/// Every declaration of `ident` in `src` with its type, as (1-based line, type).
+fn declarations(src: &str, ident: &str) -> Vec<(usize, String)> {
     let id = regex::escape(ident);
     // `x: T` (Swift/Kotlin/TS/Rust params+props), `x = T(`/`T.`/`T{`/`T::`,
     // `x = new T(` — the type is the first capitalized identifier
-    let re = Regex::new(&format!(
+    let Ok(re) = Regex::new(&format!(
         r"(?:^|[^\w.]){id}\s*(?::\s*|=\s*(?:new\s+)?)([A-Z]\w*)\b(?:\s*[(.{{:<?!]|\s*$|\s*[,)=;])"
-    ))
-    .ok()?;
-    let mut above = None;
-    let mut below: Vec<String> = Vec::new();
-    for (i, line) in src.lines().enumerate() {
-        if let Some(c) = re.captures(line) {
-            let t = c[1].to_string();
-            if i < ln {
-                above = Some(t);
-            } else if !below.contains(&t) {
-                below.push(t);
-            }
-        }
+    )) else {
+        return Vec::new();
+    };
+    src.lines()
+        .enumerate()
+        .filter(|(_, line)| line.contains(ident))
+        .filter_map(|(i, line)| Some((i + 1, re.captures(line)?[1].to_string())))
+        .collect()
+}
+
+/// The type in force at line `ln`: the nearest declaration above, else the
+/// one below when every declaration below agrees (none above = a member
+/// declared later in the type). Differing ones below = unknown.
+fn nearest(decls: &[(usize, String)], ln: usize) -> Option<String> {
+    if let Some((_, t)) = decls.iter().rev().find(|(l, _)| *l <= ln) {
+        return Some(t.clone());
     }
-    above.or_else(|| (below.len() == 1).then(|| below.remove(0)))
+    let (_, first) = decls.first()?;
+    decls.iter().all(|(_, t)| t == first).then(|| first.clone())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::site_type;
+    use super::Receivers;
 
     const SRC: &str = "\
 final class AgentInbox {
@@ -155,7 +197,7 @@ struct User {
 
     fn at(ln: usize, enclosing: &str) -> Option<String> {
         let line = SRC.lines().nth(ln - 1).unwrap();
-        site_type(line, "prune", SRC, ln, enclosing)
+        Receivers::default().site_type("a.swift", line, "prune", SRC, ln, enclosing)
     }
 
     #[test]
@@ -179,6 +221,9 @@ struct User {
 
     #[test]
     fn longer_names_are_not_the_method() {
-        assert_eq!(site_type("x.pruneAll()", "prune", "", 1, "A.b"), None);
+        assert_eq!(
+            Receivers::default().site_type("a", "x.pruneAll()", "prune", "", 1, "A.b"),
+            None
+        );
     }
 }

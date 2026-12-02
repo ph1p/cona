@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Files larger than this are skipped (minified bundles, generated code, blobs).
-const MAX_FILE_BYTES: u64 = 512 * 1024;
+pub(crate) const MAX_FILE_BYTES: u64 = 512 * 1024;
 
 /// Submodule paths declared in a `.gitmodules` body, in declaration order.
 ///
@@ -531,6 +531,24 @@ pub fn skip_reason(root: &Path, rel: &str) -> Option<String> {
     if lang::detect_file(&root.join(rel), rel).is_none() {
         return Some("no supported language for this file type".into());
     }
+    if let Some(why) = path_skip_reason(rel) {
+        return Some(why);
+    }
+    let meta = std::fs::metadata(root.join(rel)).ok()?;
+    if meta.len() > MAX_FILE_BYTES {
+        return Some(format!(
+            "larger than the {} KB index cap",
+            MAX_FILE_BYTES / 1024
+        ));
+    }
+    // fail-open: no git (or not a repo) means nothing is ignored
+    let ignored = crate::gitmap::run_git(root, &["check-ignore", "-q", "--", rel]).is_ok();
+    ignored.then(|| "it is gitignored".into())
+}
+
+/// The walk's path rules alone (lock files, excluded dirs, hidden paths) —
+/// pure, so a path list that never touched the disk (`--rev`) obeys them too.
+pub(crate) fn path_skip_reason(rel: &str) -> Option<String> {
     let mut segs: Vec<&str> = rel
         .split('/')
         .filter(|s| !s.is_empty() && *s != ".")
@@ -547,16 +565,7 @@ pub fn skip_reason(root: &Path, rel: &str) -> Option<String> {
     if segs.iter().any(|s| *s != ".." && is_hidden(s, true)) || is_hidden(name, false) {
         return Some("hidden paths are not indexed".into());
     }
-    let meta = std::fs::metadata(root.join(rel)).ok()?;
-    if meta.len() > MAX_FILE_BYTES {
-        return Some(format!(
-            "larger than the {} KB index cap",
-            MAX_FILE_BYTES / 1024
-        ));
-    }
-    // fail-open: no git (or not a repo) means nothing is ignored
-    let ignored = crate::gitmap::run_git(root, &["check-ignore", "-q", "--", rel]).is_ok();
-    ignored.then(|| "it is gitignored".into())
+    None
 }
 
 /// Index one file the index has never seen (created since the last walk), so

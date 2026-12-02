@@ -132,19 +132,10 @@ fn select_files(
     if no_tests {
         files.retain(|f| !entries::is_test_path(f));
     }
-    if !exclude.is_empty() {
-        let skip: Vec<PathFilter> = exclude
-            .iter()
-            .map(|x| PathFilter::new(root, Some(x.as_str())))
-            .filter(PathFilter::is_scoped)
-            .collect();
-        files.retain(|f| !skip.iter().any(|x| x.ok(f)));
-    }
+    let skip = exclude_filters(root, exclude);
+    files.retain(|f| !skip.iter().any(|x| x.ok(f)));
     let mut note = if fell_back && !json {
-        format!(
-            "note: no literal match — searched '{}' as a regex (literal is the default; --regex skips this)\n",
-            matcher.source(pattern)
-        )
+        regex_note(&matcher, pattern)
     } else {
         String::new()
     };
@@ -181,12 +172,84 @@ fn grep_once(
     json: bool,
 ) -> Result<Answer> {
     let GrepOpts {
-        limit,
         include_deps,
-        before,
-        after,
         files_only,
         count,
+        ..
+    } = opts;
+    let Selected {
+        matcher,
+        files,
+        note,
+    } = select_files(root, conn, pattern, opts, json)?;
+    let sources = read_sources(root, files);
+    if files_only || count {
+        let found = count_lines(&matcher, sources);
+        let mut answer = grep_files(root, conn, pattern, &found, opts, json)?;
+        answer.out.insert_str(0, &note);
+        return Ok(answer);
+    }
+    let mut enclosing = conn.prepare(ENCLOSING_SYMBOL_SQL)?;
+    let mut fresh = String::new();
+    let scan = scan_hits(&matcher, sources, opts, |rel, _, ln| {
+        // Symbol ranges come from the index — refresh before labeling, once
+        // per file. Skipped under --include-deps: most dep hits have no
+        // `files` row, and is_stale() treats that as stale, so each would pay
+        // a full parse + write txn for symbols the indexer never creates.
+        if fresh != rel && !include_deps {
+            indexer::ensure_fresh(root, conn, rel);
+            fresh = rel.to_string();
+        }
+        enclosing
+            .query_row(rusqlite::params![rel, ln as i64], |r| r.get(0))
+            .unwrap_or_default()
+    });
+    if json {
+        let (out, baseline) = jout(&hit_items(&scan.hits), scan.baseline)?;
+        return Ok(Answer {
+            out,
+            baseline,
+            hits: scan.hits.len(),
+        });
+    }
+    let mut out = note;
+    render_hits(&mut out, &scan, &matcher);
+    if scan.hits.is_empty() {
+        out.push_str(&no_matches(root, conn, pattern, opts)?);
+    }
+    Ok(Answer {
+        out,
+        baseline: scan.baseline,
+        hits: scan.hits.len(),
+    })
+}
+
+/// One grep hit: file, line, enclosing symbol, shown text.
+pub(super) type Hit = (String, usize, String, String);
+
+/// What one pass over `(path, source)` pairs found — shared by the indexed
+/// grep and `--rev`, which differ only in where sources and labels come from.
+pub(super) struct Scan {
+    pub hits: Vec<Hit>,
+    /// per hit, the surrounding lines asked for with -A/-B/-C (empty otherwise)
+    pub ctx: Vec<Vec<(usize, String)>>,
+    /// every match, shown or not — the truncation line names what --limit hides
+    pub total: usize,
+    /// per hit file, a grep pass + a Read window around each shown match —
+    /// what this search costs without cona, NOT the whole file
+    pub baseline: i64,
+}
+
+/// Scan `sources` line by line. `label(path, source, line)` names the
+/// enclosing symbol; it runs only for hits that are shown.
+pub(super) fn scan_hits(
+    matcher: &Matcher,
+    sources: impl IntoIterator<Item = (String, String)>,
+    opts: GrepOpts<'_>,
+    mut label: impl FnMut(&str, &str, usize) -> String,
+) -> Scan {
+    let GrepOpts {
+        limit,
         only_matching,
         full_lines,
         ..
@@ -195,43 +258,23 @@ fn grep_once(
     let (before, after) = if only_matching {
         (0, 0)
     } else {
-        (before, after)
+        (opts.before, opts.after)
     };
-    let Selected {
-        matcher,
-        files,
-        note,
-    } = select_files(root, conn, pattern, opts, json)?;
-    if files_only || count {
-        let found = count_per_file(root, &matcher, files);
-        let mut answer = grep_files(root, conn, pattern, &found, opts, json)?;
-        answer.out.insert_str(0, &note);
-        return Ok(answer);
-    }
-    let mut enclosing = conn.prepare(ENCLOSING_SYMBOL_SQL)?;
-    let mut hits: Vec<(String, usize, String, String)> = Vec::new();
-    // Per hit, the surrounding lines asked for with -A/-B/-C (empty otherwise).
-    let mut ctx: Vec<Vec<(usize, String)>> = Vec::new();
-    // Honest baseline: per hit file, a grep pass + a Read window around each
-    // match — what this search costs without cona, NOT the whole file.
-    let mut baseline: i64 = 0;
-    // every match, shown or not — the truncation line names what --limit hides
-    let mut total = 0usize;
-    let clip = |m: &Matcher, line: &str| {
+    let clip = |line: &str| {
         if full_lines {
             line.to_string()
         } else {
-            m.clip(line)
+            matcher.clip(line)
         }
     };
-    for rel in files {
-        let Ok(src) = std::fs::read_to_string(root.join(&rel)) else {
-            continue;
-        };
+    let mut scan = Scan {
+        hits: Vec::new(),
+        ctx: Vec::new(),
+        total: 0,
+        baseline: 0,
+    };
+    for (rel, src) in sources {
         let mut match_lines: Vec<usize> = Vec::new();
-        // Full line lengths up front, so the ±READ_PAD_LINES window isn't
-        // clamped near the file's end or when the limit truncates mid-scan.
-        let line_lens: Vec<usize> = src.lines().map(str::len).collect();
         let lines: Vec<&str> = if before + after > 0 {
             src.lines().collect()
         } else {
@@ -241,106 +284,135 @@ fn grep_once(
             if !matcher.is_match(line) {
                 continue;
             }
-            if hits.len() >= limit && !only_matching {
-                total += 1;
+            if scan.hits.len() >= limit && !only_matching {
+                scan.total += 1;
                 continue;
             }
             let parts = if only_matching {
                 matcher.matches(line)
             } else {
-                vec![clip(&matcher, line.trim())]
+                vec![clip(line.trim())]
             };
-            total += parts.len();
-            if hits.len() >= limit {
+            scan.total += parts.len();
+            if scan.hits.len() >= limit {
                 continue;
             }
-            // Symbol ranges come from the index — refresh before labeling.
-            // Skipped under --include-deps: most dep hits have no `files` row,
-            // and is_stale() treats that as stale, so each would pay a full
-            // parse + write txn for symbols the indexer never creates.
-            if match_lines.is_empty() && !include_deps {
-                indexer::ensure_fresh(root, conn, &rel);
-            }
             match_lines.push(ln + 1);
-            let sym: String = enclosing
-                .query_row(rusqlite::params![rel, (ln + 1) as i64], |r| r.get(0))
-                .unwrap_or_default();
+            let sym = label(&rel, &src, ln + 1);
             for part in parts {
-                if hits.len() < limit {
-                    hits.push((rel.clone(), ln + 1, sym.clone(), part));
+                if scan.hits.len() < limit {
+                    scan.hits.push((rel.clone(), ln + 1, sym.clone(), part));
                 }
             }
             if !lines.is_empty() {
                 let lo = ln.saturating_sub(before);
                 let hi = (ln + after).min(lines.len() - 1);
-                ctx.push(
+                scan.ctx.push(
                     (lo..=hi)
-                        .map(|i| (i + 1, clip(&matcher, lines[i].trim_end())))
+                        .map(|i| (i + 1, clip(lines[i].trim_end())))
                         .collect(),
                 );
             }
         }
         if !match_lines.is_empty() {
-            baseline += db::baseline_tokens(&line_lens, &match_lines);
+            // full line lengths, so the ±READ_PAD_LINES window isn't clamped
+            // near the file's end or when the limit truncates mid-scan
+            let line_lens: Vec<usize> = src.lines().map(str::len).collect();
+            scan.baseline += db::baseline_tokens(&line_lens, &match_lines);
         }
     }
-    if json {
-        let items: Vec<_> = hits
+    scan
+}
+
+pub(super) fn hit_items(hits: &[Hit]) -> Vec<serde_json::Value> {
+    hits.iter()
+        .map(|(f, l, sym, t)| serde_json::json!({"file": f, "line": l, "symbol": sym, "text": t}))
+        .collect()
+}
+
+/// Hits as text (context blocks under -A/-B/-C) plus the truncation line.
+pub(super) fn render_hits(out: &mut String, scan: &Scan, matcher: &Matcher) {
+    if !scan.ctx.is_empty() {
+        let blocks = scan
+            .hits
             .iter()
-            .map(|(f, l, sym, t)| {
-                serde_json::json!({"file": f, "line": l, "symbol": sym, "text": t})
-            })
-            .collect();
-        let (out, baseline) = jout(&items, baseline)?;
-        return Ok(Answer {
-            out,
-            baseline,
-            hits: hits.len(),
-        });
-    }
-    let mut out = note;
-    if !ctx.is_empty() {
-        let blocks = hits
-            .iter()
-            .zip(&ctx)
+            .zip(&scan.ctx)
             .map(|((f, l, sym, _), w)| (f.as_str(), *l, sym.as_str(), w.as_slice()));
-        render_context_blocks(&mut out, blocks, |_, _, t| matcher.is_match(t));
-    }
-    for (f, l, sym, t) in hits.iter().filter(|_| ctx.is_empty()) {
-        if sym.is_empty() {
-            out.push_str(&format!("{f}:{l}: {t}\n"));
-        } else {
-            out.push_str(&format!("{f}:{l} (in {sym}): {t}\n"));
+        render_context_blocks(out, blocks, |_, _, t| matcher.is_match(t));
+    } else {
+        for (f, l, sym, t) in &scan.hits {
+            if sym.is_empty() {
+                out.push_str(&format!("{f}:{l}: {t}\n"));
+            } else {
+                out.push_str(&format!("{f}:{l} (in {sym}): {t}\n"));
+            }
         }
     }
-    if total > hits.len() {
+    if scan.total > scan.hits.len() {
         out.push_str(&format!(
-            "… truncated: {} of {total} hits shown (raise --limit)\n",
-            hits.len()
+            "… truncated: {} of {} hits shown (raise --limit)\n",
+            scan.hits.len(),
+            scan.total
         ));
     }
-    if hits.is_empty() {
-        out.push_str(&no_matches(root, conn, pattern, opts)?);
-    }
-    Ok(Answer {
-        out,
-        baseline,
-        hits: hits.len(),
-    })
+}
+
+/// `--exclude-path` scopes; an unscoped one (`.`) excludes nothing.
+pub(super) fn exclude_filters<'a>(root: &Path, exclude: &'a [String]) -> Vec<PathFilter<'a>> {
+    exclude
+        .iter()
+        .map(|x| PathFilter::new(root, Some(x.as_str())))
+        .filter(PathFilter::is_scoped)
+        .collect()
+}
+
+/// The note on a zero-hit literal answered as a regex.
+pub(super) fn regex_note(matcher: &Matcher, pattern: &str) -> String {
+    format!(
+        "note: no literal match — searched '{}' as a regex (literal is the default; --regex skips this)\n",
+        matcher.source(pattern)
+    )
 }
 
 /// Matching-line count per file, files without a match dropped. Never
 /// truncated: a file list or a count that stops at --limit answers
 /// "where / how many" wrongly, and a line per file is already compact.
-fn count_per_file(root: &Path, matcher: &Matcher, files: Vec<String>) -> Vec<(String, usize)> {
-    files
+/// Working-tree sources of `files`; an unreadable one is skipped.
+fn read_sources(root: &Path, files: Vec<String>) -> impl Iterator<Item = (String, String)> + '_ {
+    files.into_iter().filter_map(|rel| {
+        let src = std::fs::read_to_string(root.join(&rel)).ok()?;
+        Some((rel, src))
+    })
+}
+
+pub(super) fn count_lines(
+    matcher: &Matcher,
+    sources: impl IntoIterator<Item = (String, String)>,
+) -> Vec<(String, usize)> {
+    sources
         .into_iter()
-        .filter_map(|rel| {
-            let src = std::fs::read_to_string(root.join(&rel)).ok()?;
+        .filter_map(|(rel, src)| {
             let n = src.lines().filter(|l| matcher.is_match(l)).count();
             (n > 0).then_some((rel, n))
         })
         .collect()
+}
+
+/// `-l` / `-c` lines, plus the `total:` line when counting over several files.
+pub(super) fn render_counts(found: &[(String, usize)], count: bool) -> String {
+    let mut out = String::new();
+    for (f, n) in found {
+        if count {
+            out.push_str(&format!("{f}:{n}\n"));
+        } else {
+            out.push_str(&format!("{f}\n"));
+        }
+    }
+    if count && found.len() > 1 {
+        let sum: usize = found.iter().map(|(_, n)| n).sum();
+        out.push_str(&format!("total: {sum} in {} files\n", found.len()));
+    }
+    out
 }
 
 /// `-l`/`-c`: one line per matching file. Nothing to label, so no index
@@ -366,18 +438,7 @@ fn grep_files(
             hits,
         });
     }
-    let mut out = String::new();
-    for (f, n) in found {
-        if opts.count {
-            out.push_str(&format!("{f}:{n}\n"));
-        } else {
-            out.push_str(&format!("{f}\n"));
-        }
-    }
-    if opts.count && found.len() > 1 {
-        let sum: usize = found.iter().map(|(_, n)| n).sum();
-        out.push_str(&format!("total: {sum} in {} files\n", found.len()));
-    }
+    let mut out = render_counts(found, opts.count);
     if found.is_empty() {
         out.push_str(&no_matches(root, conn, pattern, opts)?);
     }
@@ -423,7 +484,7 @@ fn no_matches(root: &Path, conn: &Connection, pattern: &str, opts: GrepOpts<'_>)
         if !opts.strict_path && !opts.include_deps {
             let wide = GrepOpts { path: None, ..opts };
             let Selected { matcher, files, .. } = select_files(root, conn, pattern, wide, true)?;
-            let rows = count_per_file(root, &matcher, files);
+            let rows = count_lines(&matcher, read_sources(root, files));
             if rows.is_empty() {
                 out.push_str(" — none anywhere in the repo");
             } else {

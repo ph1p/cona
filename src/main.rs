@@ -913,7 +913,6 @@ fn parse_range(s: &str) -> Result<(usize, usize)> {
     Ok((start, end))
 }
 
-/// Read replacement/insert source from a file, or stdin when no file is given.
 /// `replace`'s pairs: positional OLD NEW … , or (none given) a JSON array of
 /// `{"old", "new"}` on stdin — the form for multi-line text.
 fn replace_pairs_arg(args: &[String]) -> Result<Vec<(String, String)>> {
@@ -935,9 +934,7 @@ fn replace_pairs_arg(args: &[String]) -> Result<Vec<(String, String)>> {
         new: String,
     }
     if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        anyhow::bail!(
-            "no replacements — pass OLD NEW pairs, or pipe a JSON array of {{\"old\", \"new\"}}"
-        );
+        return Ok(Vec::new()); // cmd_replace names the missing pairs
     }
     let raw = read_replacement(None)?;
     let pairs: Vec<Pair> = serde_json::from_str(&raw).map_err(|e| {
@@ -946,6 +943,7 @@ fn replace_pairs_arg(args: &[String]) -> Result<Vec<(String, String)>> {
     Ok(pairs.into_iter().map(|p| (p.old, p.new)).collect())
 }
 
+/// Read replacement/insert source from a file, or stdin when no file is given.
 fn read_replacement(file: Option<&str>) -> Result<String> {
     use std::io::Read;
     match file {

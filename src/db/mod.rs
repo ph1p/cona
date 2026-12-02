@@ -417,12 +417,7 @@ pub fn enclosing_index_with(root: &Path, name: &str) -> Option<(PathBuf, String)
         if !dir.join(".git").exists() {
             continue;
         }
-        let db = project_db_path(dir);
-        if !db.is_file() {
-            continue;
-        }
-        let Ok(conn) = Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        else {
+        let Ok(conn) = open_existing_project_db(dir) else {
             continue;
         };
         let hit: Option<String> = conn

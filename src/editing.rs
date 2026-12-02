@@ -108,7 +108,7 @@ pub fn replace_pairs(
     src: &str,
     pairs: &[(String, String)],
     all: bool,
-) -> Result<(String, Vec<usize>), String> {
+) -> Result<(String, usize), String> {
     let crlf = src.contains("\r\n");
     let fix = |s: &str| {
         if crlf && !s.contains('\r') {
@@ -118,7 +118,7 @@ pub fn replace_pairs(
         }
     };
     let mut out = src.to_string();
-    let mut counts = Vec::with_capacity(pairs.len());
+    let mut sites = 0;
     for (i, (old, new)) in pairs.iter().enumerate() {
         if old.is_empty() {
             return Err(format!("pair {}: empty search text", i + 1));
@@ -137,9 +137,9 @@ pub fn replace_pairs(
             _ => {}
         }
         out = out.replace(old.as_str(), &new);
-        counts.push(n);
+        sites += n;
     }
-    Ok((out, counts))
+    Ok((out, sites))
 }
 
 #[cfg(test)]
@@ -156,7 +156,7 @@ mod tests {
     #[test]
     fn replace_pairs_apply_in_order() {
         let (s, n) = replace_pairs("a b c", &p(&[("a", "x"), ("x b", "y")]), false).unwrap();
-        assert_eq!((s.as_str(), n), ("y c", vec![1, 1]));
+        assert_eq!((s.as_str(), n), ("y c", 2));
     }
 
     #[test]
@@ -169,7 +169,7 @@ mod tests {
             .starts_with("pair 2"));
         assert!(replace_pairs("a", &p(&[("", "y")]), false).is_err());
         let (s, n) = replace_pairs("a a", &p(&[("a", "b")]), true).unwrap();
-        assert_eq!((s.as_str(), n), ("b b", vec![2]));
+        assert_eq!((s.as_str(), n), ("b b", 2));
     }
 
     #[test]

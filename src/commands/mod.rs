@@ -1210,13 +1210,19 @@ fn local_declarations(root: &Path, conn: &Connection, name: &str) -> Vec<String>
         .into_iter()
         .map(|(p, _)| p)
         .collect();
+    // only 3 are shown: once they are found, the remaining files go unread
+    let found = std::sync::atomic::AtomicUsize::new(0);
     let per_file = par_map(&files, 64, |rel| {
+        if found.load(std::sync::atomic::Ordering::Relaxed) >= 3 {
+            return Vec::new();
+        }
         let Ok(src) = std::fs::read_to_string(root.join(rel)) else {
             return Vec::new();
         };
         if !re.is_match(&src) {
             return Vec::new();
         }
+        found.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         src.lines()
             .enumerate()
             .filter(|(_, l)| re.is_match(l))
@@ -1300,10 +1306,8 @@ fn miss_error(conn: &Connection, symbol: &str, kind: Option<&str>) -> anyhow::Er
         // `Parent.Name` whose parent the index lost or never had (Swift
         // members after an `#if`, free fns guessed as methods): list the
         // bare name's definitions instead of a dead end.
-        if let Some(tail) = symbol
-            .rsplit(['.', ':'])
-            .next()
-            .filter(|t| *t != symbol && !t.is_empty())
+        if let Some(tail) =
+            Some(crate::receiver::last_segment(symbol)).filter(|t| *t != symbol && !t.is_empty())
         {
             near = closest(tail);
         }

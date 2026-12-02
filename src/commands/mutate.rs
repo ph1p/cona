@@ -446,10 +446,6 @@ pub fn cmd_edit_range(
     ))
 }
 
-/// `insert` — add new source without touching an existing body. Anchored on a
-/// SYMBOL (`--before`/`--after`) or an absolute position (`--at <file> <line>`,
-/// 0 = prepend, past-EOF = append); `--at` also works on fresh/empty files.
-/// Whole-file syntax is re-verified.
 /// `replace <file> OLD NEW [OLD NEW …]`: several text replacements in ONE file,
 /// applied in order, syntax-verified once, written all-or-nothing. The shape
 /// agents reach for sed/python for (many small sites in one big file), with
@@ -467,7 +463,7 @@ pub fn cmd_replace(
     }
     let abs = project_path(root, file)?;
     let original = std::fs::read_to_string(&abs).with_context(|| format!("cannot read {file}"))?;
-    let (new_src, counts) = editing::replace_pairs(&original, pairs, all)
+    let (new_src, sites) = editing::replace_pairs(&original, pairs, all)
         .map_err(|e| anyhow!("{file}: {e} — nothing written"))?;
     if new_src == original {
         return Ok(format!(
@@ -477,20 +473,22 @@ pub fn cmd_replace(
     write_verified(root, file, Some(&original), &new_src, force)?;
     let n = indexer::reindex_file(root, conn, file)
         .context("replace committed source, but index refresh failed")?;
-    let sites: usize = counts.iter().sum();
     let verified = if force {
         "syntax NOT checked (--force)"
     } else {
         "syntax OK"
     };
     Ok(format!(
-        "replaced {} pair{} ({sites} site{}) in {file}, re-indexed {n} symbols, {verified}\n",
-        pairs.len(),
-        if pairs.len() == 1 { "" } else { "s" },
-        if sites == 1 { "" } else { "s" },
+        "replaced {} ({}) in {file}, re-indexed {n} symbols, {verified}\n",
+        crate::ui::plural(pairs.len(), "pair"),
+        crate::ui::plural(sites, "site"),
     ))
 }
 
+/// `insert` — add new source without touching an existing body. Anchored on a
+/// SYMBOL (`--before`/`--after`) or an absolute position (`--at <file> <line>`,
+/// 0 = prepend, past-EOF = append); `--at` also works on fresh/empty files.
+/// Whole-file syntax is re-verified.
 pub fn cmd_insert(
     root: &Path,
     conn: &Connection,

@@ -66,7 +66,7 @@ fn types_defining(conn: &Connection, method: &str) -> Result<HashSet<String>> {
     let rows = st.query_map([method], |r| r.get::<_, String>(0))?;
     Ok(rows
         .filter_map(|r| r.ok())
-        .map(|p| p.rsplit(['.', ':']).next().unwrap_or(&p).to_string())
+        .map(|p| crate::receiver::last_segment(&p).to_string())
         .collect())
 }
 
@@ -202,11 +202,14 @@ fn refs_where(
             // defines its own `tail` (`o.prune()` with `let o = Other()`);
             // an unprovable receiver stays. Hint, not resolution (receiver.rs).
             let owner = name[..name.len() - tail.len()].trim_end_matches(['.', ':']);
-            let owner = owner.rsplit(['.', ':']).next().unwrap_or(owner);
+            let owner = crate::receiver::last_segment(owner);
             let definers = types_defining(conn, tail)?;
             let dropped = std::cell::Cell::new(0usize);
-            let other_type = |_: &str, ln: usize, text: &str, enclosing: &str, fsrc: &str| {
-                let t = crate::receiver::site_type(text, tail, fsrc, ln, enclosing);
+            let receivers = std::cell::RefCell::new(crate::receiver::Receivers::default());
+            let other_type = |file: &str, ln: usize, text: &str, enclosing: &str, fsrc: &str| {
+                let t = receivers
+                    .borrow_mut()
+                    .site_type(file, text, tail, fsrc, ln, enclosing);
                 let other = t.is_some_and(|t| t != owner && definers.contains(&t));
                 dropped.set(dropped.get() + usize::from(other));
                 !other

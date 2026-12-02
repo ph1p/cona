@@ -4,19 +4,20 @@
 //! on the spot — nothing is written to the index, and no line number of the
 //! index is used (invariant 2 does not apply: the rows never existed there).
 
-use super::grep::{regex_intent, Matcher};
+use super::grep::{
+    count_lines, exclude_filters, hit_items, regex_intent, regex_note, render_counts, render_hits,
+    scan_hits, Matcher,
+};
 use super::outline::{render_rows, OutlineRow};
-use crate::commands::{jout, render_context_blocks, GrepOpts, PathFilter};
+use crate::commands::{jout, GrepOpts, PathFilter};
 use crate::gitmap::run_git;
+use crate::indexer::{path_skip_reason, MAX_FILE_BYTES};
 use crate::lang::{detect_lang, extract_symbols, Sym};
 use crate::{db, entries};
 use anyhow::{bail, Result};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-
-/// Blobs above this are skipped — the walk's own `MAX_FILE_BYTES`.
-const MAX_BLOB_BYTES: usize = 512 * 1024;
 
 /// `rev` as a short commit id, or an error naming the bad revision.
 fn resolve(root: &Path, rev: &str) -> Result<String> {
@@ -33,12 +34,12 @@ fn resolve(root: &Path, rev: &str) -> Result<String> {
 }
 
 /// Tracked files at `rev`, relative to `root` (which may be a subdir of the
-/// repo), limited to languages the index would parse.
+/// repo), limited to what the walk would index (language + path rules).
 fn tracked(root: &Path, rev: &str) -> Result<Vec<String>> {
     let out = run_git(root, &["ls-tree", "-r", "-z", "--name-only", rev])?;
     Ok(out
         .split('\0')
-        .filter(|p| !p.is_empty() && detect_lang(p).is_some())
+        .filter(|p| !p.is_empty() && detect_lang(p).is_some() && path_skip_reason(p).is_none())
         .map(str::to_string)
         .collect())
 }
@@ -90,7 +91,7 @@ fn parse_batch(raw: &[u8], paths: &[String]) -> Vec<(String, String)> {
         };
         let body = &raw[i..(i + size).min(raw.len())];
         i += size + 1;
-        if kind == "blob" && size <= MAX_BLOB_BYTES {
+        if kind == "blob" && size as u64 <= MAX_FILE_BYTES {
             if let Ok(text) = std::str::from_utf8(body) {
                 out.push((path.clone(), text.to_string()));
             }
@@ -142,7 +143,10 @@ pub fn cmd_outline_rev(
         ),
     };
     let Some((_, src)) = blobs(root, rev, std::slice::from_ref(&path))?.pop() else {
-        bail!("'{path}' at {rev} is binary or larger than {MAX_BLOB_BYTES} bytes");
+        bail!(
+            "'{path}' at {rev} is binary or larger than {} KB",
+            MAX_FILE_BYTES / 1024
+        );
     };
     let mut syms = symbols(&path, &src);
     syms.sort_by_key(|s| s.start_line);
@@ -198,12 +202,7 @@ pub fn cmd_grep_rev(
     }
     let id = resolve(root, rev)?;
     let pf = PathFilter::new(root, opts.path);
-    let skip: Vec<PathFilter> = opts
-        .exclude
-        .iter()
-        .map(|x| PathFilter::new(root, Some(x.as_str())))
-        .filter(PathFilter::is_scoped)
-        .collect();
+    let skip = exclude_filters(root, opts.exclude);
     let files: Vec<String> = tracked(root, rev)?
         .into_iter()
         .filter(|f| pf.ok(f))
@@ -222,15 +221,12 @@ pub fn cmd_grep_rev(
     if !opts.regex && regex_intent(pattern) && !any(&matcher) {
         if let Ok(re) = Matcher::build(pattern, opts.ignore_case, true, opts.word) {
             if any(&re) {
+                note = regex_note(&re, pattern);
                 matcher = re;
-                note = format!(
-                    "note: no literal match — searched '{}' as a regex (literal is the default; --regex skips this)\n",
-                    matcher.source(pattern)
-                );
             }
         }
     }
-    let header = if json {
+    let mut out = if json {
         String::new()
     } else {
         format!("@ {rev} ({id})\n{note}")
@@ -242,126 +238,45 @@ pub fn cmd_grep_rev(
             .unwrap_or_default();
         format!("no matches for '{pattern}'{scope} at {rev} ({id})\n")
     };
+    let tag = |mut items: Vec<serde_json::Value>| {
+        for item in &mut items {
+            item["rev"] = id.clone().into();
+        }
+        items
+    };
 
     if opts.files_only || opts.count {
-        let found: Vec<(String, usize)> = blobs
-            .iter()
-            .filter_map(|(f, src)| {
-                let n = src.lines().filter(|l| matcher.is_match(l)).count();
-                (n > 0).then(|| (f.clone(), n))
-            })
-            .collect();
+        let found = count_lines(&matcher, blobs);
         if json {
-            let items: Vec<_> = found
+            let items = found
                 .iter()
-                .map(|(f, n)| serde_json::json!({"file": f, "count": n, "rev": id}))
+                .map(|(f, n)| serde_json::json!({"file": f, "count": n}))
                 .collect();
-            return jout(&items, 0);
+            return jout(&tag(items), 0);
         }
-        let mut out = header;
-        for (f, n) in &found {
-            out.push_str(&if opts.count {
-                format!("{f}:{n}\n")
-            } else {
-                format!("{f}\n")
-            });
-        }
+        out.push_str(&render_counts(&found, opts.count));
         if found.is_empty() {
             out.push_str(&miss());
         }
         return Ok((out, 0));
     }
 
-    let (before, after) = if opts.only_matching {
-        (0, 0)
-    } else {
-        (opts.before, opts.after)
-    };
-    let clip = |line: &str| {
-        if opts.full_lines {
-            line.to_string()
-        } else {
-            matcher.clip(line)
+    // parsed once per file, and only once a hit in it is shown
+    let mut parsed: Option<(String, Vec<Sym>)> = None;
+    let scan = scan_hits(&matcher, blobs, opts, |rel, src, ln| {
+        if parsed.as_ref().is_none_or(|(p, _)| p != rel) {
+            parsed = Some((rel.to_string(), symbols(rel, src)));
         }
-    };
-    let mut hits: Vec<(String, usize, String, String)> = Vec::new();
-    let mut ctx: Vec<Vec<(usize, String)>> = Vec::new();
-    let mut total = 0usize;
-    let mut baseline = 0i64;
-    for (rel, src) in &blobs {
-        let lines: Vec<&str> = src.lines().collect();
-        let matched: Vec<usize> = (0..lines.len())
-            .filter(|&i| matcher.is_match(lines[i]))
-            .collect();
-        if matched.is_empty() {
-            continue;
-        }
-        let lens: Vec<usize> = lines.iter().map(|l| l.len()).collect();
-        let shown: Vec<usize> = matched.iter().map(|i| i + 1).collect();
-        baseline += db::baseline_tokens(&lens, &shown);
-        let syms = symbols(rel, src);
-        for ln in matched {
-            let parts = if opts.only_matching {
-                matcher.matches(lines[ln])
-            } else {
-                vec![clip(lines[ln].trim())]
-            };
-            total += parts.len();
-            if hits.len() >= opts.limit {
-                continue;
-            }
-            let sym = enclosing(&syms, ln + 1);
-            for part in parts {
-                if hits.len() < opts.limit {
-                    hits.push((rel.clone(), ln + 1, sym.clone(), part));
-                }
-            }
-            if before + after > 0 {
-                let lo = ln.saturating_sub(before);
-                let hi = (ln + after).min(lines.len() - 1);
-                ctx.push(
-                    (lo..=hi)
-                        .map(|i| (i + 1, clip(lines[i].trim_end())))
-                        .collect(),
-                );
-            }
-        }
-    }
+        enclosing(&parsed.as_ref().expect("just set").1, ln)
+    });
     if json {
-        let items: Vec<_> = hits
-            .iter()
-            .map(|(f, l, sym, t)| {
-                serde_json::json!({"file": f, "line": l, "symbol": sym, "text": t, "rev": id})
-            })
-            .collect();
-        return jout(&items, baseline);
+        return jout(&tag(hit_items(&scan.hits)), scan.baseline);
     }
-    let mut out = header;
-    if !ctx.is_empty() {
-        let blocks = hits
-            .iter()
-            .zip(&ctx)
-            .map(|((f, l, sym, _), w)| (f.as_str(), *l, sym.as_str(), w.as_slice()));
-        render_context_blocks(&mut out, blocks, |_, _, t| matcher.is_match(t));
-    } else {
-        for (f, l, sym, t) in &hits {
-            if sym.is_empty() {
-                out.push_str(&format!("{f}:{l}: {t}\n"));
-            } else {
-                out.push_str(&format!("{f}:{l} (in {sym}): {t}\n"));
-            }
-        }
-    }
-    if total > hits.len() {
-        out.push_str(&format!(
-            "… truncated: {} of {total} hits shown (raise --limit)\n",
-            hits.len()
-        ));
-    }
-    if hits.is_empty() {
+    render_hits(&mut out, &scan, &matcher);
+    if scan.hits.is_empty() {
         out.push_str(&miss());
     }
-    Ok((out, baseline))
+    Ok((out, scan.baseline))
 }
 
 #[cfg(test)]
