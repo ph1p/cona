@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.15](https://github.com/ph1p/cona/compare/v0.1.14...v0.1.15) - 2026-12-02
+
+### Added
+
+- *(refs)* receiver-type hints narrow the Type.method fallback
+- *(edit)* replace — several text edits in one file, one call
+- *(grep,outline)* --rev reads a git revision
+- *(hcl)* name Terraform blocks by their reference address
+
+### Fixed
+
+- *(locate)* build-file locators, impl blocks, miss hints, dot-dirs
+
+### Other
+
+- *(deps)* rusqlite 0.43, notify 9, tree-sitter-c-sharp 0.24, patch bumps
+- *(locate)* build the miss error once; receiver rule in narrow_by_scope
+- *(grep)* one scan core for indexed and --rev grep; review cleanups
+- architecture diagrams, search in MCP tool counts
+
 ## [0.1.14](https://github.com/ph1p/cona/compare/v0.1.13...v0.1.14) - 2026-11-30
 
 ### Added
