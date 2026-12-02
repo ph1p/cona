@@ -6,7 +6,7 @@ Token-efficient code-navigation CLI for AI agents. Rust + tree-sitter + SQLite.
 
 ```sh
 cargo build --release        # → target/release/cona
-cargo test                   # 394 tests (AR=/usr/bin/ar if Homebrew binutils' GNU ar is on PATH — it breaks the build.rs archives): unit (db, deps, diffmap, editing, entries, fuzzy, gitmap, graph, hook, install, lang, mcp, resolve, ui) + integration (tests/basic/, incl. MCP handshake)
+cargo test                   # 396 tests (AR=/usr/bin/ar if Homebrew binutils' GNU ar is on PATH — it breaks the build.rs archives): unit (db, deps, diffmap, editing, entries, fuzzy, gitmap, graph, hook, install, lang, mcp, resolve, ui) + integration (tests/basic/, incl. MCP handshake)
 cd src/resolve-helper && cargo build --release   # → cona-resolve-helper (separate crate, own tree-sitter 0.24 runtime)
 ```
 
@@ -60,7 +60,8 @@ src/lang/        Language detection + tree-sitter symbol extraction. 30+ langs
                  fail-open textual fallback is ONLY here — never rebuild it
                  elsewhere.
 src/indexer.rs   3-phase: walk → parallel parse → one write transaction.
-                 EXCLUDED_DIRS + MAX_FILE_BYTES; registered git submodules are
+                 EXCLUDED_DIRS + MAX_FILE_BYTES; dot-dirs skipped
+                 except SOURCE_DOT_DIRS (.vitepress, .storybook); registered git submodules are
                  walked back in (parse_gitmodules). The SessionStart hook
                  (`index --quiet --session-start`) is UNATTENDED: it refuses
                  $HOME/fs-root outright (exit 0, no context) and takes
@@ -122,8 +123,13 @@ src/db/          SQLite: per-project DB + global.db (registry/usage/meta).
    `cmd_show` auto-renders SMALL ambiguities (≤3 candidates, ≤400 total lines,
    `defaults::AUTO_ALL_*`) with an ambiguity banner — showing every candidate
    is not picking one; larger sets still error with the list.
-   Test-block labels (kind `test`, `describe("foo")`) never count as a
-   candidate beside a real definition (`locate_rows`), and `show` of a name
+   Test-block labels (kind `test`, `describe("foo")`) and type-extending
+   blocks (Rust `impl`, Swift `extension`) never count as a candidate beside a
+   real definition (`locate_rows`; they show in `also matched`, `--kind` reaches
+   them). `file:Name` also takes extension-less build files (`Makefile:release`,
+   `lang::named_build_file`). A total miss names a local declaring the name
+   (`local_declarations`) or an enclosing repo's index that has it
+   (`db::enclosing_index_with`) before the fuzzy list, and `show` of a name
    defined once outside tests renders that one with a banner + `also matched`
    (`show_sole_non_test`) — every candidate still surfaces; `edit`/`rename`
    keep demanding a narrowed name.
@@ -288,7 +294,9 @@ binary-download path prints its own next-steps heredoc — keep the two in sync.
   matching flag so their file list agrees. Exception that keeps the default:
   ZERO literal hits on a regex-looking pattern retry once as a regex, with a
   `note:` line — 30% of empty greps were `\b`/`\.`/`.*` written for a regex.
-  `regex_intent` is the ONE test for that. `-w`/`-o`/`--no-tests`/`--full-lines`
+  `regex_intent` is the ONE test for that. An empty `\|` branch (`\| *tee`) is
+  a literal pipe, never a match-all. `--exclude-path` and
+  `-w`/`-o`/`--no-tests`/`--full-lines`
   are plain filters; a miss under `--path` prints a one-line `— elsewhere:`
   summary (`--strict-path` off). An empty answer while the index lists files
   that no longer exist re-indexes once and retries — never a false "no matches"

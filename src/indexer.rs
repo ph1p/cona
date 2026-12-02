@@ -184,7 +184,9 @@ pub fn index_project(root: &Path, conn: &Connection) -> Result<IndexReport> {
         builder.add(root.join(sub));
     }
     let walker = builder
-        .hidden(true)
+        // Hidden entries are skipped in filter_entry instead, which spares
+        // the few dot-dirs that hold project source (SOURCE_DOT_DIRS).
+        .hidden(false)
         .git_ignore(true)
         .git_exclude(true)
         .max_filesize(Some(MAX_FILE_BYTES))
@@ -196,7 +198,11 @@ pub fn index_project(root: &Path, conn: &Connection) -> Result<IndexReport> {
         .filter_entry({
             let subs: Vec<PathBuf> = submodules.iter().map(|s| root.join(s)).collect();
             move |e| {
-                if !e.file_type().is_some_and(|t| t.is_dir()) {
+                let is_dir = e.file_type().is_some_and(|t| t.is_dir());
+                if e.depth() > 0 && is_hidden(e.file_name().to_str().unwrap_or(""), is_dir) {
+                    return false;
+                }
+                if !is_dir {
                     return true;
                 }
                 let p = e.path();
@@ -502,6 +508,15 @@ pub fn refresh_files<'a>(
     out
 }
 
+/// Dot-dirs that hold project source, not tool state: VitePress and
+/// Storybook keep their config and theme code there.
+const SOURCE_DOT_DIRS: &[&str] = &[".vitepress", ".storybook"];
+
+/// The walk's hidden rule: a dot-name is skipped unless it is a source dot-dir.
+fn is_hidden(name: &str, is_dir: bool) -> bool {
+    name.starts_with('.') && !(is_dir && SOURCE_DOT_DIRS.contains(&name))
+}
+
 /// Re-index a single file after an edit.
 ///
 /// Read-only mode cannot refresh the index (the write would fail with an opaque
@@ -529,11 +544,7 @@ pub fn skip_reason(root: &Path, rel: &str) -> Option<String> {
             "`{dir}/` directories are always excluded from the index"
         ));
     }
-    if segs
-        .iter()
-        .chain([&name])
-        .any(|s| s.starts_with('.') && *s != "..")
-    {
+    if segs.iter().any(|s| *s != ".." && is_hidden(s, true)) || is_hidden(name, false) {
         return Some("hidden paths are not indexed".into());
     }
     let meta = std::fs::metadata(root.join(rel)).ok()?;

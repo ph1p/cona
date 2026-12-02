@@ -406,6 +406,39 @@ pub fn has_index(root: &Path) -> bool {
 }
 
 /// Path to a project's index database.
+/// A nested repo (its own `.git`) is its own project, so from inside it a
+/// symbol of the enclosing repo is "not found". Walk up for an indexed
+/// enclosing root that defines `name`: `(that root, "path:line")`. Read-only,
+/// never creates a DB.
+pub fn enclosing_index_with(root: &Path, name: &str) -> Option<(PathBuf, String)> {
+    for dir in root.ancestors().skip(1) {
+        if !dir.join(".git").exists() {
+            continue;
+        }
+        let db = project_db_path(dir);
+        if !db.is_file() {
+            continue;
+        }
+        let Ok(conn) = Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        else {
+            continue;
+        };
+        let hit: Option<String> = conn
+            .query_row(
+                "SELECT f.path || ':' || s.start_line FROM symbols s
+                 JOIN files f ON f.id = s.file_id
+                 WHERE s.name = ?1 OR s.qualified = ?1 LIMIT 1",
+                [name],
+                |r| r.get(0),
+            )
+            .ok();
+        if let Some(at) = hit {
+            return Some((dir.to_path_buf(), at));
+        }
+    }
+    None
+}
+
 pub fn project_db_path(root: &Path) -> PathBuf {
     data_dir()
         .map(|d| {

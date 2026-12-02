@@ -386,6 +386,8 @@ pub struct GrepOpts<'a> {
     pub full_lines: bool,
     /// Skip test files.
     pub no_tests: bool,
+    /// Skip files under any of these path prefixes (`--exclude-path`).
+    pub exclude: &'a [String],
     /// On a scoped miss, do not report where else the pattern matches.
     pub strict_path: bool,
 }
@@ -963,7 +965,11 @@ pub(crate) fn strip_call_suffix(symbol: &str) -> &str {
 pub(crate) fn split_locator(arg: &str) -> Option<(&str, &str)> {
     match arg.rsplit_once(':') {
         Some((f, n))
-            if (f.contains('.') || f.contains('/')) && !n.is_empty() && !n.contains('/') =>
+            if (f.contains('.')
+                || f.contains('/')
+                || crate::lang::named_build_file(f).is_some())
+                && !n.is_empty()
+                && !n.contains('/') =>
         {
             Some((f, n))
         }
@@ -1002,7 +1008,8 @@ fn locate_rows(
         None => (None, symbol),
     };
     let mut stmt = conn.prepare(
-        "SELECT f.path, s.start_line, s.end_line, s.qualified, s.kind = 'test'
+        "SELECT f.path, s.start_line, s.end_line, s.qualified,
+                s.kind IN ('test', 'impl', 'extension')
          FROM symbols s JOIN files f ON f.id = s.file_id
          WHERE (s.qualified = ?1 OR s.name = ?1) AND (?2 IS NULL OR s.kind = ?2)
          ORDER BY CASE WHEN s.qualified = ?1 THEN 0 ELSE 1 END, length(s.qualified)",
@@ -1015,7 +1022,9 @@ fn locate_rows(
         .collect();
     // A test block (`describe("foo", …)`, kind `test`) is a label, not a
     // definition: it must not make `foo` ambiguous next to `function foo`.
-    // It stays reachable on its own, via `--kind test`, and in `outline`.
+    // Same for a block that only extends a type (Rust `impl Length`, Swift
+    // `extension Foo`): `Length` means the enum, not its 3 impl blocks.
+    // They stay reachable on their own, via `--kind`, and in `outline`.
     let has_def = tagged.iter().any(|(_, is_block)| !is_block);
     let mut rows: Vec<Located> = tagged
         .into_iter()
@@ -1179,6 +1188,47 @@ pub(crate) fn closest_symbols(
         .collect()
 }
 
+/// A local the index holds no symbol for (`const onJumpTo = useCallback(…)`
+/// inside a component, `let x` in a fn): the lines that declare `name`, as
+/// `path:line: code`, at most 3. Only for a bare identifier.
+fn local_declarations(root: &Path, conn: &Connection, name: &str) -> Vec<String> {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+    {
+        return Vec::new();
+    }
+    let Ok(re) = regex::Regex::new(&format!(
+        r"\b(?:const|let|var|val|fn|def|func|local|my)\s+(?:mut\s+)?{}\b",
+        regex::escape(name)
+    )) else {
+        return Vec::new();
+    };
+    let files: Vec<String> = indexed_files(conn)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    let per_file = par_map(&files, 64, |rel| {
+        let Ok(src) = std::fs::read_to_string(root.join(rel)) else {
+            return Vec::new();
+        };
+        if !re.is_match(&src) {
+            return Vec::new();
+        }
+        src.lines()
+            .enumerate()
+            .filter(|(_, l)| re.is_match(l))
+            .map(|(i, l)| {
+                let l: String = l.trim().chars().take(100).collect();
+                format!("  {rel}:{}: {l}", i + 1)
+            })
+            .collect::<Vec<_>>()
+    });
+    per_file.into_iter().flatten().take(3).collect::<Vec<_>>()
+}
+
 fn miss_error(conn: &Connection, symbol: &str, kind: Option<&str>) -> anyhow::Error {
     let hint = kind
         .map(|k| format!(" with kind '{k}'"))
@@ -1219,6 +1269,32 @@ fn miss_error(conn: &Connection, symbol: &str, kind: Option<&str>) -> anyhow::Er
         .map(|row| format!("  {row}"))
         .collect()
     };
+    // From inside a nested repo the enclosing repo's symbols are another
+    // project: say where the name IS indexed instead of a bare miss.
+    if let Some((dir, at)) = root
+        .as_deref()
+        .and_then(|r| crate::db::enclosing_index_with(r, symbol))
+    {
+        return anyhow::anyhow!(
+            "symbol '{symbol}'{hint} not found in this nested repo — the enclosing \
+             repo has it at {at}: run cona from {}",
+            dir.display()
+        );
+    }
+    if kind.is_none() {
+        let locals = root
+            .as_deref()
+            .map(|r| local_declarations(r, conn, symbol))
+            .unwrap_or_default();
+        if let Some(first) = locals.first() {
+            let file = first.trim_start().split(':').next().unwrap_or_default();
+            return anyhow::anyhow!(
+                "'{symbol}' is a local, not an indexed symbol — declared at:\n{}\n  \
+                 read it in place: `cona grep {symbol} --path {file} -C 5`",
+                locals.join("\n")
+            );
+        }
+    }
     let mut near = closest(symbol);
     if near.is_empty() {
         // `Parent.Name` whose parent the index lost or never had (Swift
@@ -1298,6 +1374,12 @@ mod tests {
         // a directory locator is a locator too
         assert_eq!(split_locator("web/src:day"), Some(("web/src", "day")));
         assert_eq!(split_locator("Parent.Name"), None);
+        // extension-less build files are files too (`Makefile:release`)
+        assert_eq!(
+            split_locator("Makefile:release"),
+            Some(("Makefile", "release"))
+        );
+        assert_eq!(split_locator("Parent:Name"), None);
         assert_eq!(
             strip_call_suffix("AppSettings.theme(named:)"),
             "AppSettings.theme"

@@ -390,6 +390,7 @@ fn mcp_call(
                     only_matching: false,
                     full_lines: flag("full_lines"),
                     no_tests: flag("no_tests"),
+                    exclude: &[],
                     strict_path: flag("strict_path"),
                 },
                 false,

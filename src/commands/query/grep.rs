@@ -71,6 +71,7 @@ fn select_files(
         include_deps,
         word,
         no_tests,
+        exclude,
         ..
     } = opts;
     let mut matcher = Matcher::build(pattern, ignore_case, regex, word)?;
@@ -130,6 +131,14 @@ fn select_files(
     }
     if no_tests {
         files.retain(|f| !entries::is_test_path(f));
+    }
+    if !exclude.is_empty() {
+        let skip: Vec<PathFilter> = exclude
+            .iter()
+            .map(|x| PathFilter::new(root, Some(x.as_str())))
+            .filter(PathFilter::is_scoped)
+            .collect();
+        files.retain(|f| !skip.iter().any(|x| x.ok(f)));
     }
     let mut note = if fell_back && !json {
         format!(
@@ -585,7 +594,10 @@ impl Matcher {
         // Verbatim it matches nothing ("the code doesn't exist"), so it means
         // either branch: literals stay literal; under --regex it becomes `|`
         // (a literal pipe there is `[|]`).
-        if pattern.contains("\\|") {
+        // An empty branch (`\|x`, `a\|\|b`, `x\|`) would match every line, so
+        // that `\|` was never alternation: it is the literal pipe a Rust regex
+        // reads it as (`\| *tee`). The pattern then goes through verbatim.
+        if pattern.contains("\\|") && !pattern.split("\\|").any(str::is_empty) {
             // A branch holding another escape (`run\b\|\.alarm`) is grep BRE
             // through and through — escaping it again would hunt for a literal
             // backslash. Read the whole pattern as the regex it was written as.
@@ -1002,6 +1014,22 @@ mod tests {
         assert!(Matcher::new(r"f(\|\.x", false, false)
             .unwrap()
             .is_match("f("));
+    }
+
+    #[test]
+    fn empty_alternation_branch_is_a_literal_pipe() {
+        // `\| *tee` split on `\|` leaves an empty branch that matched EVERY line
+        let r = Matcher::new(r"\| *(sudo )?tee [^-]", false, true).unwrap();
+        assert!(r.is_match("echo x | sudo tee /etc/f"));
+        assert!(!r.is_match("tee /etc/f"));
+        assert!(!r.is_match("unrelated line"));
+        // literal mode: `\\|` is the three characters it says, not `\` OR ``
+        let l = Matcher::new(r"\\|", false, false).unwrap();
+        assert!(l.is_match(r"a \\| b"));
+        assert!(!l.is_match("plain"));
+        assert!(!Matcher::new(r"a\|\|b", false, false)
+            .unwrap()
+            .is_match("zzz"));
     }
 
     #[test]

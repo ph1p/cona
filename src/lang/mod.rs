@@ -82,12 +82,23 @@ pub fn detect_file(abs: &std::path::Path, rel: &str) -> Option<&'static str> {
     shebang_lang(&String::from_utf8_lossy(&head[..n]))
 }
 
+/// Extension-less build files known by their whole basename (`Makefile`,
+/// `Dockerfile`). Also lets `Makefile:release` read as a `file:Name` locator.
+pub fn named_build_file(base: &str) -> Option<&'static str> {
+    match base {
+        "Makefile" | "makefile" | "GNUmakefile" => Some("make"),
+        "Dockerfile" | "dockerfile" | "Containerfile" => Some("dockerfile"),
+        _ => None,
+    }
+}
+
 pub fn detect_lang(path: &str) -> Option<&'static str> {
     // extension-less build files matched by basename
     let base = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    if let Some(lang) = named_build_file(base) {
+        return Some(lang);
+    }
     match base {
-        "Makefile" | "makefile" | "GNUmakefile" => return Some("make"),
-        "Dockerfile" | "dockerfile" | "Containerfile" => return Some("dockerfile"),
         _ if base.ends_with(".mk") => return Some("make"),
         // Dockerfile.<flavour> / <name>.dockerfile
         _ if base.starts_with("Dockerfile.") || base.ends_with(".dockerfile") => {

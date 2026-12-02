@@ -351,6 +351,7 @@ fn run() -> Result<()> {
                 only_matching,
                 full_lines,
                 no_tests,
+                exclude_path,
                 strict_path,
             } = a;
             // `grep a b` where b is no path: search either name (`a\|b`).
@@ -389,6 +390,7 @@ fn run() -> Result<()> {
                 only_matching: *only_matching,
                 full_lines: *full_lines,
                 no_tests: *no_tests,
+                exclude: exclude_path,
                 // Several scopes: a miss in one is a single line. Its
                 // "elsewhere" search would list the hits of the sibling scopes,
                 // printed again right beside it.

@@ -273,6 +273,9 @@ pub struct GrepArgs {
     /// Skip test files
     #[arg(long)]
     pub no_tests: bool,
+    /// Skip files under this path prefix (file or directory); repeatable
+    #[arg(long, value_name = "PATH", value_parser = repo_path)]
+    pub exclude_path: Vec<String>,
     /// With --path and no match: do not report where else the pattern matches
     #[arg(long)]
     pub strict_path: bool,

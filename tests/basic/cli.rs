@@ -172,7 +172,7 @@ fn edit_range_and_insert_roundtrip() {
 // guide/skill/MCP promise and an honest ambiguity message: hatches that cannot
 // separate the pool (file/Parent.Name for a same-file pair) are not suggested.
 #[test]
-fn show_all_renders_same_file_enum_impl_pair() {
+fn show_prefers_the_enum_over_its_impl_block() {
     use std::process::Command;
     let dir = std::env::temp_dir().join(format!("cona-showall-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -198,22 +198,18 @@ fn show_all_renders_same_file_enum_impl_pair() {
     };
 
     run(&["index"]);
-    // --all prints BOTH definitions, no ambiguity error
-    let (ok, out) = run(&["show", "Thing", "--all"]);
-    assert!(ok, "{out}");
-    assert!(out.contains("enum Thing"), "{out}");
-    assert!(out.contains("impl Thing"), "{out}");
-    assert!(!out.contains("ambiguous"), "{out}");
-    // without --all a SMALL ambiguity (≤3 candidates, ≤400 lines) still
-    // auto-renders every definition; the banner names the narrowing hatches.
-    let (ok, msg) = run(&["show", "Thing"]);
-    assert!(ok, "expected auto-all render, got error: {msg}");
-    assert!(msg.contains("ambiguous — showing all 2"), "{msg}");
-    assert!(
-        msg.contains("enum Thing") && msg.contains("impl Thing"),
-        "{msg}"
-    );
-    assert!(msg.contains("--kind"), "{msg}");
+    // an impl block extends the enum, it is no rival definition: `Thing`
+    // means the enum, the impl is named in the `also matched` trailer
+    for args in [&["show", "Thing"][..], &["show", "Thing", "--all"][..]] {
+        let (ok, out) = run(args);
+        assert!(ok, "{out}");
+        assert!(out.contains("enum Thing"), "{out}");
+        assert!(!out.contains("ambiguous"), "{out}");
+        assert!(out.contains("also matched: Thing s.rs:2"), "{out}");
+    }
+    // the impl itself stays one flag away
+    let (ok, out) = run(&["show", "Thing", "--kind", "impl"]);
+    assert!(ok && out.contains("impl Thing"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1372,5 +1368,88 @@ fn grep_miss_on_guessed_names_lists_symbols_sharing_their_words() {
     // A scoped miss keeps its `elsewhere` answer instead.
     let (_, out) = run_in(&dir, &["grep", "rel_path", "--path", "badge.rs"]);
     assert!(!out.contains("closest symbols"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Misses that used to dead-end: an extension-less build file as the `file:`
+// half, a local const the index holds no symbol for, a symbol of the repo
+// enclosing a nested one. Plus the walk's source dot-dirs and --exclude-path.
+#[test]
+fn locator_and_miss_hints_reach_the_code() {
+    use std::process::Command;
+    let dir = std::env::temp_dir().join(format!("cona-misshints-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for d in ["src", "docs/.vitepress", "docs/.cache", "inner/.git"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    std::fs::write(
+        dir.join("Makefile"),
+        "build:\n\tcc x.c\nrelease: build\n\techo rel\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/card.tsx"),
+        "export function Card() {\n  const onJump = useCallback(() => 1, []);\n  return onJump();\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("docs/.vitepress/theme.ts"),
+        "export function theme() {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("docs/.cache/junk.ts"),
+        "export function junk() {}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("inner/i.ts"), "export const i = 1\n").unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_cona");
+    let run = |cwd: &std::path::Path, args: &[&str]| -> (bool, String) {
+        let o = Command::new(bin)
+            .args(args)
+            .env("CONA_DATA_DIR", dir.join(".cona-data"))
+            .env("CONA_NO_STATS", "1")
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        (
+            o.status.success(),
+            String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr),
+        )
+    };
+    run(&dir, &["index"]);
+
+    let (ok, out) = run(&dir, &["show", "Makefile:release"]);
+    assert!(ok && out.contains("echo rel"), "{out}");
+
+    let (ok, out) = run(&dir, &["show", "onJump"]);
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("is a local") && out.contains("src/card.tsx:2:"),
+        "{out}"
+    );
+
+    // .vitepress is project source; other dot-dirs stay out
+    let (_, out) = run(&dir, &["find", "theme"]);
+    assert!(out.contains("docs/.vitepress/theme.ts"), "{out}");
+    let (_, out) = run(&dir, &["grep", "junk", "-l"]);
+    assert!(!out.contains(".cache"), "{out}");
+
+    let (_, out) = run(&dir, &["grep", "export", "-l", "--exclude-path", "docs"]);
+    assert!(
+        out.contains("src/card.tsx") && !out.contains("docs/"),
+        "{out}"
+    );
+
+    // from inside the nested repo, Card lives in the enclosing index
+    let inner = dir.join("inner");
+    run(&inner, &["index"]);
+    let (ok, out) = run(&inner, &["show", "Card"]);
+    assert!(
+        !ok && out.contains("enclosing repo has it at src/card.tsx:1"),
+        "{out}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
