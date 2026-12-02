@@ -297,6 +297,54 @@ fn check_no_arg_walks_git_changes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// `--rev` reads the tree at a git revision: the old symbols and lines, not the
+// working tree's, and a bad revision is an error naming it.
+#[test]
+fn grep_and_outline_read_a_git_revision() {
+    use std::process::Command;
+    let dir = std::env::temp_dir().join(format!("cona-rev-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    git_in(&dir, &["init", "-q"]);
+    std::fs::write(
+        dir.join("src/lib.rs"),
+        "fn old_name() {\n    let marker = 1;\n}\n",
+    )
+    .unwrap();
+    git_in(&dir, &["add", "."]);
+    git_in(&dir, &["commit", "-qm", "init"]);
+    std::fs::write(dir.join("src/lib.rs"), "fn new_name() {}\n").unwrap();
+
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_cona"))
+            .args(args)
+            .env("CONA_DATA_DIR", dir.join(".cona-data"))
+            .env("CONA_NO_STATS", "1")
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    let outline = run(&["outline", "lib.rs", "--rev", "HEAD"]);
+    assert!(
+        outline.contains("old_name :1-3") && outline.contains("@ HEAD"),
+        "{outline}"
+    );
+    assert!(!outline.contains("new_name"), "{outline}");
+    let grep = run(&["grep", "marker", "--rev", "HEAD"]);
+    assert!(grep.contains("src/lib.rs:2 (in old_name)"), "{grep}");
+    // the working tree no longer has it
+    assert!(run(&["grep", "marker"]).contains("no matches"));
+    let bad = run(&["grep", "marker", "--rev", "nope"]);
+    assert!(bad.contains("unknown revision 'nope'"), "{bad}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `--read-only` cannot refresh the index, so it must never serve stale line
 /// numbers as current (invariant 2). `show` fails naming the file and the fix
 /// (not rusqlite's "attempt to write a readonly database"); `outline` labels

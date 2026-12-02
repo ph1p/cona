@@ -507,7 +507,7 @@ fn unseen_scope(root: &Path, conn: &Connection, scope: &str) -> Result<Vec<Strin
 /// `\.`, `.*`, `a|b`, `[a-z]`, `^x`/`x$` are regex habits, while `?`, `*`,
 /// `(` and `||` are ordinary code — retrying `.error ??` or `a || b` as a
 /// regex matches nearly every line and answers a question nobody asked.
-fn regex_intent(pattern: &str) -> bool {
+pub(super) fn regex_intent(pattern: &str) -> bool {
     let b = pattern.as_bytes();
     for (i, c) in b.iter().enumerate() {
         let next = b.get(i + 1).copied();
@@ -668,7 +668,7 @@ impl Matcher {
     }
 
     /// Every match on `line`, for `-o`.
-    fn matches(&self, line: &str) -> Vec<String> {
+    pub(super) fn matches(&self, line: &str) -> Vec<String> {
         match self {
             Matcher::Regex(re) => re.find_iter(line).map(|m| m.as_str().to_string()).collect(),
             Matcher::Literal {
@@ -691,7 +691,7 @@ impl Matcher {
 
     /// The pattern as this matcher reads it, for the prefilter — differs from
     /// the user's text only when `\|` alternation was rewritten into a regex.
-    fn source<'a>(&'a self, pattern: &'a str) -> &'a str {
+    pub(super) fn source<'a>(&'a self, pattern: &'a str) -> &'a str {
         match self {
             Matcher::Regex(re) => re.as_str(),
             Matcher::Literal { .. } => pattern,
@@ -734,7 +734,7 @@ impl Matcher {
 
     /// `line` itself, or — past `defaults::GREP_LINE_MAX` chars — a window
     /// around the first match with `…` marking each cut and the full length.
-    fn clip(&self, line: &str) -> String {
+    pub(super) fn clip(&self, line: &str) -> String {
         let max = defaults::GREP_LINE_MAX;
         let total = line.chars().count();
         if total <= max {
@@ -748,7 +748,7 @@ impl Matcher {
         format!("{head}{body}{tail} [{total} chars]")
     }
 
-    fn is_match(&self, line: &str) -> bool {
+    pub(super) fn is_match(&self, line: &str) -> bool {
         match self {
             Matcher::Literal {
                 needle,

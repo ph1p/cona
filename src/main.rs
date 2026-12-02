@@ -173,10 +173,11 @@ fn run() -> Result<()> {
             })?;
         }
         Cmd::Nav(Nav::Outline(a)) | Cmd::Outline(a) => {
-            let OutlineArgs { files, sig } = a;
+            let OutlineArgs { files, sig, rev } = a;
             queried(&root, t0, "outline", &files.join(" "), |conn| {
-                each(&root, "outline", files, cli.json, |f| {
-                    cmd_outline(&root, conn, f, *sig, cli.json)
+                each(&root, "outline", files, cli.json, |f| match rev {
+                    Some(r) => cona::commands::cmd_outline_rev(&root, f, r, *sig, cli.json),
+                    None => cmd_outline(&root, conn, f, *sig, cli.json),
                 })
             })?;
         }
@@ -353,6 +354,7 @@ fn run() -> Result<()> {
                 no_tests,
                 exclude_path,
                 strict_path,
+                rev,
             } = a;
             // `grep a b` where b is no path: search either name (`a\|b`).
             let (extra, paths) = split_positionals(&root, paths);
@@ -404,7 +406,12 @@ fn run() -> Result<()> {
                         path: *scope,
                         ..opts
                     };
-                    let (o, b) = cmd_grep(&root, conn, pattern, scoped, cli.json)?;
+                    let (o, b) = match rev {
+                        Some(r) => {
+                            cona::commands::cmd_grep_rev(&root, pattern, scoped, r, cli.json)?
+                        }
+                        None => cmd_grep(&root, conn, pattern, scoped, cli.json)?,
+                    };
                     if cli.json && scopes.len() > 1 {
                         // one JSON array per scope → merge into one array
                         let o = o.trim();

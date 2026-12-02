@@ -113,6 +113,10 @@ pub struct OutlineArgs {
     /// Show full signatures (default: kind + name + line range only)
     #[arg(long)]
     pub sig: bool,
+    /// Outline the file as it was at this git revision (HEAD~1, a branch, a sha)
+    /// — parsed from git, the index is not touched
+    #[arg(long, value_name = "REV")]
+    pub rev: Option<String>,
 }
 
 #[derive(clap::Args)]
@@ -279,6 +283,10 @@ pub struct GrepArgs {
     /// With --path and no match: do not report where else the pattern matches
     #[arg(long)]
     pub strict_path: bool,
+    /// Search the tracked files as they were at this git revision (HEAD~1, a
+    /// branch, a sha) instead of the working tree
+    #[arg(long, value_name = "REV")]
+    pub rev: Option<String>,
 }
 
 #[derive(clap::Args)]

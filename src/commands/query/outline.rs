@@ -49,7 +49,7 @@ fn symbolless(root: &Path, conn: &Connection, file: &str) -> Option<(String, i64
 }
 
 /// One outline row: `(path, kind, qualified, start, end, signature, file_size)`.
-type OutlineRow = (String, String, String, i64, i64, String, i64);
+pub(super) type OutlineRow = (String, String, String, i64, i64, String, i64);
 
 pub fn cmd_outline(
     root: &Path,
@@ -161,6 +161,12 @@ pub fn cmd_outline(
             .collect();
         return jout(&items, baseline);
     }
+    Ok((render_rows(rows, &stale, show_sig), baseline))
+}
+
+/// Text outline: one header per file, symbols indented by lexical depth.
+/// Shared with `outline --rev`, which builds its rows from a parsed blob.
+pub(super) fn render_rows(rows: Vec<OutlineRow>, stale: &[String], show_sig: bool) -> String {
     let mut out = String::new();
     let mut current = String::new();
     // Symbols whose span is still open — the lexical ancestors of the next row.
@@ -206,5 +212,5 @@ pub fn cmd_outline(
             out.push_str(&format!("{indent}{kind} {leaf} :{s}-{e}\n"));
         }
     }
-    Ok((out, baseline))
+    out
 }

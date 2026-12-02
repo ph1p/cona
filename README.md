@@ -115,6 +115,8 @@ Handy flags:
 - A symbol can be written as `Name`, `Parent.Name` or `file.rs:Name`. Quote
   paths with brackets (`'app/[id]/page.tsx:Name'`) — the shell globs them.
 - `grep --include-deps` also searches `node_modules`/`vendor`/… (not indexed).
+- `grep`/`outline --rev <rev>` read the tree at a git revision (`HEAD~1`, a
+  branch, a sha) instead of the working tree — the index is not touched.
 - `context --no-tests` keeps test callers out of the list.
 
 Full reference: `cona --help`, or one group at a time with

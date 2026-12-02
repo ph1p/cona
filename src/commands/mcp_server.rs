@@ -50,7 +50,7 @@ fn all_tools() -> Vec<serde_json::Value> {
         mcp_tool(
             "outline",
             "All symbols of one file with line ranges. Use instead of reading a file to see what's in it, then show the one you need",
-            json!({"file": s("path relative to the project root — comma-separate several"), "sig": {"type": "boolean", "description": "include full signatures (default: names + ranges only)"}}),
+            json!({"file": s("path relative to the project root — comma-separate several"), "sig": {"type": "boolean", "description": "include full signatures (default: names + ranges only)"}, "rev": s("git revision (HEAD~1, branch, sha): outline the file as it was there")}),
             &["file"],
             read_only("Outline file"),
         ),
@@ -64,7 +64,7 @@ fn all_tools() -> Vec<serde_json::Value> {
         mcp_tool(
             "grep",
             "Code-only search; hits labeled with their enclosing symbol. Use instead of ripgrep over the repo — it skips strings, comments, and non-code. Matching is LITERAL unless regex is set; `a\\|b` matches either",
-            json!({"pattern": s("substring to search — literal unless regex is true"), "ignore_case": {"type": "boolean"}, "regex": {"type": "boolean", "description": "treat pattern as a regular expression (Rust regex syntax)"}, "path": s("only search files under this prefix (file or directory)"), "limit": {"type": "integer", "description": "max hits (default 50)"}, "include_deps": {"type": "boolean", "description": "also search dependency dirs (node_modules, vendor, target, .venv, …), which are not indexed and hidden by default"}, "context": {"type": "integer", "description": "lines of context around each hit (like grep -C)"}, "files_only": {"type": "boolean", "description": "list only the matching files (like grep -l)"}, "count": {"type": "boolean", "description": "matching lines per file as path:N (like grep -c)"}, "word": {"type": "boolean", "description": "whole-word matches only (like grep -w)"}, "no_tests": {"type": "boolean", "description": "skip test files"}, "full_lines": {"type": "boolean", "description": "do not clip long lines"}, "strict_path": {"type": "boolean", "description": "on a miss under path, do not search elsewhere"}}),
+            json!({"pattern": s("substring to search — literal unless regex is true"), "ignore_case": {"type": "boolean"}, "regex": {"type": "boolean", "description": "treat pattern as a regular expression (Rust regex syntax)"}, "path": s("only search files under this prefix (file or directory)"), "limit": {"type": "integer", "description": "max hits (default 50)"}, "include_deps": {"type": "boolean", "description": "also search dependency dirs (node_modules, vendor, target, .venv, …), which are not indexed and hidden by default"}, "context": {"type": "integer", "description": "lines of context around each hit (like grep -C)"}, "files_only": {"type": "boolean", "description": "list only the matching files (like grep -l)"}, "count": {"type": "boolean", "description": "matching lines per file as path:N (like grep -c)"}, "word": {"type": "boolean", "description": "whole-word matches only (like grep -w)"}, "no_tests": {"type": "boolean", "description": "skip test files"}, "full_lines": {"type": "boolean", "description": "do not clip long lines"}, "strict_path": {"type": "boolean", "description": "on a miss under path, do not search elsewhere"}, "rev": s("git revision (HEAD~1, branch, sha): search the tree as it was there")}),
             &["pattern"],
             read_only("Code grep"),
         ),
@@ -358,7 +358,10 @@ fn mcp_call(
         "outline" => {
             let f = sarg("file")?;
             let sig = args.get("sig").and_then(|v| v.as_bool()).unwrap_or(false);
-            let (o, b) = each_csv(f, |one| cmd_outline(root, conn, one, sig, false))?;
+            let (o, b) = each_csv(f, |one| match opt("rev") {
+                Some(r) => cmd_outline_rev(root, one, r, sig, false),
+                None => cmd_outline(root, conn, one, sig, false),
+            })?;
             (o, b, f.to_string())
         }
         "tree" => {
@@ -372,29 +375,27 @@ fn mcp_call(
         }
         "grep" => {
             let p = sarg("pattern")?;
-            let (o, b) = cmd_grep(
-                root,
-                conn,
-                p,
-                GrepOpts {
-                    ignore_case: flag("ignore_case"),
-                    regex: flag("regex"),
-                    limit: uint("limit", defaults::GREP_LIMIT),
-                    path: opt("path"),
-                    include_deps: flag("include_deps"),
-                    before: uint("context", 0),
-                    after: uint("context", 0),
-                    files_only: flag("files_only"),
-                    count: flag("count"),
-                    word: flag("word"),
-                    only_matching: false,
-                    full_lines: flag("full_lines"),
-                    no_tests: flag("no_tests"),
-                    exclude: &[],
-                    strict_path: flag("strict_path"),
-                },
-                false,
-            )?;
+            let opts = GrepOpts {
+                ignore_case: flag("ignore_case"),
+                regex: flag("regex"),
+                limit: uint("limit", defaults::GREP_LIMIT),
+                path: opt("path"),
+                include_deps: flag("include_deps"),
+                before: uint("context", 0),
+                after: uint("context", 0),
+                files_only: flag("files_only"),
+                count: flag("count"),
+                word: flag("word"),
+                only_matching: false,
+                full_lines: flag("full_lines"),
+                no_tests: flag("no_tests"),
+                exclude: &[],
+                strict_path: flag("strict_path"),
+            };
+            let (o, b) = match opt("rev") {
+                Some(r) => cmd_grep_rev(root, p, opts, r, false)?,
+                None => cmd_grep(root, conn, p, opts, false)?,
+            };
             (o, b, p.to_string())
         }
         "context" => {

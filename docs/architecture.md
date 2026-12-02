@@ -88,6 +88,11 @@ src/commands/    cmd_* implementations, split by concern:
                           lines) or its export lines (`symbolless`). refs on
                           `T.m` with zero resolved sites falls back to `m` by
                           name with an `·ambiguous` banner.
+                          rev.rs: grep/outline `--rev` — ls-tree + ONE
+                          `cat-file --batch`, blobs parsed on the spot (no
+                          index rows, so locate_fresh does not apply); same
+                          Matcher, regex_intent retry, scope filters and
+                          render_rows/render_context_blocks as the indexed path.
                           prefilter_indexed narrows the indexed files
                           in-process (Matcher::matches_text = a per-file
                           SUPERSET of per-line matching; regex stays per line

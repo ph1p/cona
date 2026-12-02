@@ -2,8 +2,8 @@
 //! `name_field`, plus the shared signature-line helper.
 
 use super::classify::{
-    DEF_CALL, DOCKER_FROM, FIRST_CHILD, FIXED_NAME, HCL_BLOCK, HCL_LOCAL, HEADING, HTML_ELEMENT, NESTED,
-    XML_ELEMENT,
+    DEF_CALL, DOCKER_FROM, FIRST_CHILD, FIXED_NAME, HCL_BLOCK, HCL_LOCAL, HEADING, HTML_ELEMENT,
+    NESTED, XML_ELEMENT,
 };
 use tree_sitter::Node;
 
