@@ -21,6 +21,7 @@ pub struct Candidate {
 }
 
 enum ScopeRule<'a> {
+    Receiver(&'a str),
     Parent(&'a str),
     File(&'a str),
     Directory(&'a str),
@@ -30,12 +31,14 @@ enum ScopeRule<'a> {
 /// The single ordered first-exactly-one policy. Each provider summarizes a
 /// group from the ORIGINAL pool: a failed rule never narrows later rules.
 fn first_unique(
+    receiver: Option<&str>,
     my_scope: Option<&str>,
     my_file: &str,
     argc: Option<usize>,
     mut unique_in: impl FnMut(ScopeRule<'_>) -> Option<usize>,
 ) -> Option<usize> {
     [
+        receiver.map(ScopeRule::Receiver),
         my_scope.map(ScopeRule::Parent),
         Some(ScopeRule::File(my_file)),
         Some(ScopeRule::Directory(dir_of(my_file))),
@@ -84,10 +87,12 @@ impl<'a> ScopeGroups<'a> {
     fn winner(&self, caller: &SymNode) -> Option<usize> {
         // Reverse references have no call arity, including type/callback uses.
         first_unique(
+            None,
             scope_parent(&caller.qualified),
             &caller.file,
             None,
             |rule| match rule {
+                ScopeRule::Receiver(_) => None,
                 ScopeRule::Parent(parent) => self.parents.get(parent).copied().flatten(),
                 ScopeRule::File(file) => self.files.get(file).copied().flatten(),
                 ScopeRule::Directory(dir) => self.directories.get(dir).copied().flatten(),
@@ -99,11 +104,14 @@ impl<'a> ScopeGroups<'a> {
 
 /// THE scope-preference disambiguation policy (name-based, no type
 /// resolution), shared by `Graph::prefer_scope` and `context`. Among same-named
-/// defs prefer (1) the caller's parent scope (`self.x()` / `this.x()`), then
-/// (2) the caller's file, (3) the caller's directory, (4) a declared arity
-/// matching the call's arg count. Narrows only when EXACTLY one candidate
+/// defs prefer (0) the call's receiver type when the text proves it
+/// (`receiver.rs`; only `context` has the site's line to read it), (1) the
+/// caller's parent scope (`self.x()` / `this.x()`), then (2) the caller's
+/// file, (3) the caller's directory, (4) a declared arity matching the call's
+/// arg count. Narrows only when EXACTLY one candidate
 /// survives a rule — never picks among equals, so the rest stay ambiguous.
 pub fn narrow_by_scope<T>(
+    receiver: Option<&str>,
     my_scope: Option<&str>,
     my_file: &str,
     argc: Option<usize>,
@@ -115,9 +123,13 @@ pub fn narrow_by_scope<T>(
     }
     // derive signals ONCE — `key` may re-parse a signature (see cmd_context)
     let derived: Vec<Candidate> = cands.iter().map(&key).collect();
-    let winner = first_unique(my_scope, my_file, argc, |rule| {
+    let winner = first_unique(receiver, my_scope, my_file, argc, |rule| {
         only_one(derived.iter().enumerate().filter_map(|(i, cand)| {
             let survives = match rule {
+                ScopeRule::Receiver(ty) => cand
+                    .scope
+                    .as_deref()
+                    .is_some_and(|s| crate::receiver::last_segment(s) == ty),
                 ScopeRule::Parent(parent) => cand.scope.as_deref() == Some(parent),
                 ScopeRule::File(file) => cand.file == file,
                 ScopeRule::Directory(dir) => dir_of(&cand.file) == dir,
@@ -326,15 +338,22 @@ impl Graph {
     /// ambiguous edge across the whole index would be far too costly.
     pub fn prefer_scope(&self, caller: usize, defs: Vec<usize>, argc: Option<usize>) -> Vec<usize> {
         let me = &self.syms[caller];
-        narrow_by_scope(scope_parent(&me.qualified), &me.file, argc, defs, |d| {
-            let s = &self.syms[*d];
-            Candidate {
-                scope: scope_parent(&s.qualified).map(String::from),
-                file: s.file.clone(),
-                params: s.params,
-                is_method: s.recv,
-            }
-        })
+        narrow_by_scope(
+            None,
+            scope_parent(&me.qualified),
+            &me.file,
+            argc,
+            defs,
+            |d| {
+                let s = &self.syms[*d];
+                Candidate {
+                    scope: scope_parent(&s.qualified).map(String::from),
+                    file: s.file.clone(),
+                    params: s.params,
+                    is_method: s.recv,
+                }
+            },
+        )
     }
 
     /// Shortest call chain from any def of `from` to any def of `to`, BFS over
@@ -389,6 +408,22 @@ impl Graph {
 mod tests {
     use super::*;
     use crate::lang;
+
+    #[test]
+    fn a_proven_receiver_type_picks_its_method() {
+        let cands = vec![("AgentInbox.flush", "a.ts"), ("Other.flush", "a.ts")];
+        let key = |(q, f): &(&str, &str)| Candidate {
+            scope: scope_parent(q).map(String::from),
+            file: f.to_string(),
+            params: Some(0),
+            is_method: false,
+        };
+        let pick = |recv| narrow_by_scope(recv, Some("User"), "a.ts", Some(0), cands.clone(), key);
+        assert_eq!(pick(Some("Other")), vec![("Other.flush", "a.ts")]);
+        // unknown receiver, or a type defining no candidate: stays ambiguous
+        assert_eq!(pick(None).len(), 2);
+        assert_eq!(pick(Some("Mystery")).len(), 2);
+    }
 
     fn nodes(
         path: &str,

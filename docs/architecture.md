@@ -292,7 +292,9 @@ src/editing.rs   splice_lines/splice_insert/apply_renames — pure, tested splic
 src/graph.rs     In-memory call graph (one pass over all files): callers_of/
                  callees_of/path. Name-based. narrow_by_scope = THE scope
                  preference policy (used by prefer_scope AND cmd_context): on
-                 multiple defs ONE candidate wins (1) same parent scope, (2)
+                 multiple defs ONE candidate wins (0) the call's receiver
+                 type when receiver.rs proves it (context only — it holds the
+                 site's line), (1) same parent scope, (2)
                  same file, (3) same directory, (4) matching arity (call arg
                  count == declared param count; methods minus implicit receiver,
                  first_param_is_receiver in lang/mod.rs) — each rule fires ONLY on

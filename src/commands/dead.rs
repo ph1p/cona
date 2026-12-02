@@ -65,7 +65,7 @@ fn format_arg_uses(src: &str, names: &HashSet<&str>, counts: &mut HashMap<String
     for (i, _) in src.match_indices('{') {
         let rest = &src[i + 1..];
         let len = rest
-            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .find(|c: char| !crate::lang::is_ident_char(c))
             .unwrap_or(rest.len());
         let (ident, after) = rest.split_at(len);
         if len > 0 && after.starts_with(['}', ':']) && names.contains(ident) {

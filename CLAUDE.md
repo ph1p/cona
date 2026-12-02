@@ -6,7 +6,7 @@ Token-efficient code-navigation CLI for AI agents. Rust + tree-sitter + SQLite.
 
 ```sh
 cargo build --release        # → target/release/cona
-cargo test                   # 407 tests (AR=/usr/bin/ar if Homebrew binutils' GNU ar is on PATH — it breaks the build.rs archives): unit (db, deps, diffmap, editing, entries, fuzzy, gitmap, graph, hook, install, lang, mcp, receiver, resolve, ui) + integration (tests/basic/, incl. MCP handshake)
+cargo test                   # 408 tests (AR=/usr/bin/ar if Homebrew binutils' GNU ar is on PATH — it breaks the build.rs archives): unit (db, deps, diffmap, editing, entries, fuzzy, gitmap, graph, hook, install, lang, mcp, receiver, resolve, ui) + integration (tests/basic/, incl. MCP handshake)
 cd src/resolve-helper && cargo build --release   # → cona-resolve-helper (separate crate, own tree-sitter 0.24 runtime)
 ```
 
@@ -336,8 +336,10 @@ binary-download path prints its own next-steps heredoc — keep the two in sync.
   callee edge (caller side sees them).
 - Arity disambiguation (rule 4 in narrow_by_scope, SHIPPED) separates same-named
   defs of differing param count. Receiver-type hints (receiver.rs, SHIPPED)
-  narrow only the `refs T.m` fallback when no site names T; real `x.foo()` type
-  resolution elsewhere = LSP.
+  narrow the `refs T.m` fallback when no site names T, and are rule 0 of
+  narrow_by_scope for `context` callees (the only caller holding the site's
+  line); the call graph (callers/callees/path) has no line text, so no receiver
+  rule there. Real `x.foo()` type resolution = LSP.
 - stack-graphs tier (resolve.rs, SHIPPED — details in Architecture) separates
   same-arity same-named defs. Open subtleties: (line,name) addressing can't
   separate two same-name calls on ONE line; rust.tsg covers inherent methods

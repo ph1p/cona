@@ -609,7 +609,7 @@ pub(super) fn regex_intent(pattern: &str) -> bool {
 pub fn split_positionals<'a>(root: &Path, args: &'a [String]) -> (Vec<&'a str>, Vec<&'a str>) {
     args.iter().map(String::as_str).partition(|a| {
         !a.is_empty()
-            && a.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && a.chars().all(crate::lang::is_ident_char)
             && !Path::new(a).exists()
             && !root.join(a).exists()
     })
@@ -715,7 +715,7 @@ impl Matcher {
         if !word {
             return Ok(m);
         }
-        let is_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let is_word = |c: Option<char>| c.is_some_and(crate::lang::is_ident_char);
         let (src, lead, trail) = match &m {
             Matcher::Regex(re) => (re.as_str().to_string(), true, true),
             Matcher::Literal { .. } => (

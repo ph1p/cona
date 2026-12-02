@@ -59,6 +59,7 @@ pub fn cmd_context(
     // names still ambiguous after the heuristics, with their call-site line —
     // handed to the semantic-resolve tier in one batch below
     let mut ambiguous_refs: Vec<resolve::Ref> = Vec::new();
+    let mut receivers = crate::receiver::Receivers::default();
     for (ident, argc, ln) in idents {
         if ident == name {
             continue;
@@ -80,7 +81,12 @@ pub fn cmd_context(
             // declarations carry no useful signature
             .filter(|(k, cq, cp, ..)| k != "mod" && !(*cp == path && *cq == q))
             .collect();
+        // `inbox.prune()` with `inbox: AgentInbox` → AgentInbox.prune
+        let receiver = lines
+            .get(ln.wrapping_sub(1))
+            .and_then(|text| receivers.site_type(&path, text, &ident, &src, ln, &q));
         let mut rows = graph::narrow_by_scope(
+            receiver.as_deref(),
             my_scope.as_deref(),
             &path,
             argc,
@@ -576,6 +582,7 @@ fn edit_dependencies(
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let capped = rows.len() > 6;
         let rows = graph::narrow_by_scope(
+            None,
             graph::scope_parent(qualified),
             path,
             if call { argc } else { None },

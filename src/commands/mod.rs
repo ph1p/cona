@@ -834,20 +834,20 @@ pub(crate) fn locate_fresh(
     symbol: &str,
     kind: Option<&str>,
 ) -> Result<Located> {
-    let located = match locate_symbol_kind(conn, symbol, kind) {
-        Ok(l) => l,
-        // a deleted file can still hold a candidate until the next full index;
-        // drop those and retry before calling it ambiguous
-        Err(_) if prune_vanished(root, conn, symbol, kind) => {
-            locate_symbol_kind(conn, symbol, kind)?
-        }
-        // `new_file.ts:Name` on a file created since the last walk: index it
-        // and retry (a file the walk excludes keeps the original miss)
-        Err(e) if index_unseen_locator(root, conn, symbol) => {
-            locate_symbol_kind(conn, symbol, kind).map_err(|_| e)?
-        }
-        Err(e) => return Err(e),
-    };
+    // retries work on the candidate pool; the miss / ambiguity error (a
+    // miss scans every file for locals) is built once, at the end
+    let mut pool = locate_candidates(conn, symbol, kind)?;
+    // a deleted file can still hold a candidate until the next full index;
+    // drop those and retry before calling it ambiguous
+    if pool.len() > 1 && prune_vanished(root, conn, symbol, kind) {
+        pool = locate_candidates(conn, symbol, kind)?;
+    }
+    // `new_file.ts:Name` on a file created since the last walk: index it
+    // and retry (a file the walk excludes keeps the miss)
+    if pool.is_empty() && index_unseen_locator(root, conn, symbol) {
+        pool = locate_candidates(conn, symbol, kind)?;
+    }
+    let located = pick_located(conn, symbol, kind, pool)?;
     if indexer::is_stale(root, conn, &located.0) {
         indexer::reindex_file(root, conn, &located.0)?;
         return locate_symbol_kind(conn, symbol, kind);
@@ -1327,13 +1327,22 @@ fn miss_error(conn: &Connection, symbol: &str, kind: Option<&str>) -> anyhow::Er
 /// the classic struct/impl pair). Still errors on ambiguity WITHIN the narrowed
 /// pool — invariant 4 stands.
 fn locate_symbol_kind(conn: &Connection, symbol: &str, kind: Option<&str>) -> Result<Located> {
-    let pool = locate_candidates(conn, symbol, kind)?;
+    pick_located(conn, symbol, kind, locate_candidates(conn, symbol, kind)?)
+}
+
+/// The one candidate, or the guided miss / ambiguity error.
+fn pick_located(
+    conn: &Connection,
+    symbol: &str,
+    kind: Option<&str>,
+    pool: Vec<Located>,
+) -> Result<Located> {
     if pool.is_empty() {
         return Err(miss_error(conn, symbol, kind));
     }
     let symbol = symbol.rsplit_once(':').map_or(symbol, |(_, n)| n);
-    if pool.len() == 1 {
-        return Ok(pool[0].clone());
+    if let [one] = pool.as_slice() {
+        return Ok(one.clone());
     }
     let opts: Vec<String> = pool
         .iter()

@@ -435,6 +435,12 @@ pub fn is_callable_kind(kind: &str) -> bool {
 
 /// Identifier validity for `rename` targets (conservative ASCII rule shared
 /// by all bundled grammars).
+/// A character of an identifier (Unicode letters/digits + `_`) — the word
+/// boundary for textual matching outside tree-sitter.
+pub fn is_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
 pub fn is_valid_ident(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with(|c: char| c.is_ascii_digit())

@@ -6,6 +6,7 @@
 //! that type defines its own method of the name; everything else stays,
 //! marked ambiguous. Full typing is an LSP's job (CLAUDE.md, Known limits).
 
+use crate::lang::is_ident_char as is_ident;
 use regex::Regex;
 use std::collections::HashMap;
 
@@ -116,10 +117,6 @@ fn matching_open(s: &str) -> Option<usize> {
         }
     }
     None
-}
-
-fn is_ident(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
 }
 
 /// The identifier `s` ends with (`self.inbox` → `inbox`).
