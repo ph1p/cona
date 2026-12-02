@@ -402,9 +402,7 @@ build output), so it replaces the generic read-the-file / grep-the-tree habit:
 - Orienting in an unknown repo → `cona tree --rank`.
 
 Whole-file reads are for files you are about to rewrite, unindexed files, and
-non-code (docs, configs, data). `cona edit <Sym>` writes syntax-verified;
-`cona replace <file> OLD NEW [OLD NEW …]` makes several text edits in one file
-(each OLD unique, all-or-nothing) — not sed/python.
+non-code (docs, configs, data). `cona edit <Sym>` writes syntax-verified.
 
 `<Sym>` = `Name`, `Parent.Name`, or `file.rs:Name` — quote paths with `[`
 (`'app/[id]/page.tsx:Name'`), the shell globs them. Index auto-refreshes;
