@@ -378,16 +378,42 @@ pub(crate) fn cmd_edit_code(
 
 /// Shared syntax rule for edit, range, insert and rename. No source is staged
 /// until every required verification succeeds.
-fn verify_source(path: &str, new_src: &str, force: bool) -> Result<()> {
+/// Rejects an edit that adds parse errors. Compared against `original`: a file
+/// the grammar already cannot parse (Tailwind v4 `@theme`/`@apply` in CSS, a
+/// dialect the grammar lags) would otherwise refuse every edit, even one that
+/// touches none of the unparsable lines. An edit is refused when the file
+/// gains errors, or when an error sits in the edited lines and the original
+/// had none there — tree-sitter's recovery can fold a new error into an old
+/// one, so the count alone misses it.
+fn verify_source(path: &str, original: Option<&str>, new_src: &str, force: bool) -> Result<()> {
     if !force {
         let language =
             lang::detect_src(path, new_src).ok_or_else(|| anyhow!("unknown language"))?;
         let errors = lang::syntax_errors(language, new_src)?;
-        if !errors.is_empty() {
+        if errors.is_empty() {
+            return Ok(());
+        }
+        let old = match original {
+            Some(o) => lang::syntax_errors(language, o)?,
+            None => Vec::new(),
+        };
+        // no original (rename): `old` is empty, so any error is a gain
+        let gained = errors.len() > old.len()
+            || original.is_some_and(|o| {
+                let (old_span, new_span) = editing::changed_lines(o, new_src);
+                errors.iter().any(|l| new_span.contains(l))
+                    && !old.iter().any(|l| old_span.contains(l))
+            });
+        if gained {
             let lines: Vec<String> = errors.iter().map(|l| l.to_string()).collect();
             let s = if lines.len() == 1 { "" } else { "s" };
+            let had = if old.is_empty() {
+                String::new()
+            } else {
+                format!(" (the file already had {} before the edit)", old.len())
+            };
             bail!(
-                "syntax error{s} at line{s} {} of {path} — edit rejected, file unchanged \
+                "syntax error{s} at line{s} {} of {path}{had} — edit rejected, file unchanged \
                  (fix the code, or --force to write it anyway)",
                 lines.join(", ")
             );
@@ -404,7 +430,7 @@ fn write_verified(
     force: bool,
 ) -> Result<()> {
     project_path(root, path)?;
-    verify_source(path, new_src, force)?;
+    verify_source(path, original, new_src, force)?;
     commit_changes(
         root,
         &[SourceChange {
@@ -664,7 +690,9 @@ pub fn cmd_rename(
         }
         let new_src = editing::apply_renames(&src, &positions, name.len(), new_name);
         if flang.is_some() {
-            verify_source(rel, &new_src, force)?;
+            // no baseline: rename touches files nobody opened, and positions
+            // in a file the grammar cannot parse are guesses (`--force` only)
+            verify_source(rel, None, &new_src, force)?;
         }
         plans.push(SourceChange {
             rel: rel.clone(),

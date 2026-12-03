@@ -142,6 +142,32 @@ pub fn replace_pairs(
     Ok((out, sites))
 }
 
+/// The 1-based line spans an edit touched, as (in `old`, in `new`): the lines
+/// between the common prefix and suffix. Never empty — a pure deletion or
+/// insertion still names the line where the cut is, so an error the cut
+/// leaves there is inside the span.
+pub fn changed_lines(
+    old: &str,
+    new: &str,
+) -> (
+    std::ops::RangeInclusive<usize>,
+    std::ops::RangeInclusive<usize>,
+) {
+    let a: Vec<&str> = old.split('\n').collect();
+    let b: Vec<&str> = new.split('\n').collect();
+    let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let room = a.len().min(b.len()) - prefix;
+    let suffix = a
+        .iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take(room)
+        .take_while(|(x, y)| x == y)
+        .count();
+    let span = |len: usize| prefix + 1..=(len - suffix).max(prefix + 1);
+    (span(a.len()), span(b.len()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,6 +177,17 @@ mod tests {
             .iter()
             .map(|(a, b)| (a.to_string(), b.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn changed_lines_spans_the_edit_on_both_sides() {
+        assert_eq!(changed_lines("a\nb\nc\n", "a\nB\nc\n"), (2..=2, 2..=2));
+        assert_eq!(
+            changed_lines("a\nb\nc\n", "a\nb\nx\ny\nc\n"),
+            (3..=3, 3..=4)
+        );
+        // a deletion still names the line where the cut is
+        assert_eq!(changed_lines("a\nb\nc\n", "a\nc\n"), (2..=2, 2..=2));
     }
 
     #[test]

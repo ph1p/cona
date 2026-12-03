@@ -430,6 +430,27 @@ fn replace_applies_pairs_all_or_nothing() {
     assert!(multi.contains("replaced 1 pair (1 site)"), "{multi}");
     assert!(read().starts_with("fn a() {\n    // hi\n"), "{}", read());
 
+    // a pair may start with `-` (Markdown bullets); a trailing flag stays a flag
+    std::fs::write(dir.join("r.md"), "- one\n- two\n").unwrap();
+    let dash = run(&["replace", "r.md", "- one", "- uno", "--force"], None);
+    assert!(dash.contains("replaced 1 pair"), "{dash}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("r.md")).unwrap(),
+        "- uno\n- two\n"
+    );
+
+    // a file the grammar already cannot parse (Tailwind-style at-rules,
+    // a dialect it lags) still takes an edit that adds no parse error
+    let pre = "fn ok() {}\nfn broken( {\n";
+    std::fs::write(dir.join("p.rs"), pre).unwrap();
+    let out = run(&["replace", "p.rs", "fn ok()", "fn fine()"], None);
+    assert!(out.contains("replaced 1 pair"), "{out}");
+    let worse = run(&["replace", "p.rs", "fn fine() {}", "fn fine() {"], None);
+    assert!(
+        worse.contains("syntax error") && worse.contains("already had"),
+        "{worse}"
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -838,6 +859,9 @@ fn agent_slips_recover() {
         ok && out.contains("as a regex") && out.contains("a.rs"),
         "{out}"
     );
+    // ...but never as a regex that matches every line (`||` = empty branch)
+    let (out, _) = run(&["grep", r"alpha || \[\]"]);
+    assert!(!out.contains("note: no literal match"), "{out}");
     // grep's positional paths and a no-op `-n`
     let (out, ok) = run(&["grep", "alpha", "sub", "-n"]);
     assert!(
@@ -1039,6 +1063,19 @@ fn path_scopes_resolve_like_shell_paths_and_refs_takes_context() {
     // --path narrows an ambiguous bare file name in a line range
     let out = run(&dir, &["show", "m.rs:1-1", "--path", "src/b"]);
     assert!(out.contains("beta") && !out.contains("ambiguous"), "{out}");
+    // ...and so does the range: only src/a/m.rs reaches line 4
+    let out = run(&dir, &["show", "m.rs:4-4"]);
+    assert!(
+        out.contains("alpha();") && !out.contains("ambiguous"),
+        "{out}"
+    );
+    let out = run(&dir, &["show", "m.rs:1-1"]);
+    assert!(out.contains("ambiguous"), "{out}");
+    // context takes --path like show; dead takes it repeated
+    let out = run(&dir, &["context", "alpha", "--path", "src/a"]);
+    assert!(out.contains("src/a/m.rs:1"), "{out}");
+    let out = run(&dir, &["dead", "--path", "src/a", "--path", "src/b"]);
+    assert!(!out.contains("error"), "{out}");
     // a scope that names nothing is reported, not passed off as "no matches here"
     let out = run(&dir, &["grep", "alpha", "--path", "src/nope"]);
     assert!(

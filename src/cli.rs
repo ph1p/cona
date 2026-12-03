@@ -208,6 +208,9 @@ pub struct ContextArgs {
     /// Editing context: budget the whole pack, including selected dependencies
     #[arg(long)]
     pub edit: bool,
+    /// Pick the definition under this path (file or directory) — same as `path:Symbol`
+    #[arg(long, value_parser = repo_path)]
+    pub path: Option<String>,
 }
 
 #[derive(clap::Args)]
@@ -330,9 +333,9 @@ pub struct CheckArgs {
 
 #[derive(clap::Args)]
 pub struct DeadArgs {
-    /// Only symbols under this path (uses are still counted repo-wide)
+    /// Only symbols under this path (uses are still counted repo-wide); repeatable
     #[arg(long, value_parser = repo_path)]
-    pub path: Option<String>,
+    pub path: Vec<String>,
     /// Max rows per section
     #[arg(long, default_value_t = defaults::DEAD_LIMIT)]
     pub limit: usize,
@@ -441,7 +444,9 @@ pub struct ReplaceArgs {
     /// File to change (project-relative)
     pub file: String,
     /// OLD NEW pairs, applied in order. None: a JSON array of
-    /// {"old": …, "new": …} is read from stdin (for multi-line text)
+    /// {"old": …, "new": …} is read from stdin (for multi-line text).
+    /// A pair may start with `-` (`- item` Markdown bullets)
+    #[arg(allow_hyphen_values = true)]
     pub pairs: Vec<String>,
     /// Replace every occurrence (default: each OLD must occur exactly once)
     #[arg(long)]

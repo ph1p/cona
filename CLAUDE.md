@@ -118,7 +118,11 @@ src/db/          SQLite: per-project DB + global.db (registry/usage/meta).
    helper) — new commands use it, never rebuild the steps. `context` also
    refreshes caller files, `shape` the files of referenced types.
 3. `edit` refuses to write on syntax errors (tree-sitter re-parse) except with
-   `--force`. On error the file stays unchanged.
+   `--force`. On error the file stays unchanged. Measured against the
+   original (`verify_source`): a file the grammar already cannot parse
+   (Tailwind v4 CSS) takes an edit that adds no error — refused when the error
+   count grows or an error lands in the edited lines (`editing::changed_lines`)
+   where there was none. `rename` keeps no baseline (unparsable = `--force`).
 4. `locate_symbol` throws on ambiguity with a candidate list — never silently
    picks. Call/selector syntax (`run()`, Swift `theme(named:)`) is stripped
    first (`strip_call_suffix`) — no indexed name holds a `(`. Escape
@@ -402,7 +406,9 @@ build output), so it replaces the generic read-the-file / grep-the-tree habit:
 - Orienting in an unknown repo → `cona tree --rank`.
 
 Whole-file reads are for files you are about to rewrite, unindexed files, and
-non-code (docs, configs, data). `cona edit <Sym>` writes syntax-verified.
+non-code (docs, configs, data). `cona edit <Sym>` writes syntax-verified;
+`cona replace <file> OLD NEW [OLD NEW …]` makes several text edits in one file
+(each OLD unique, all-or-nothing) — not sed/python.
 
 `<Sym>` = `Name`, `Parent.Name`, or `file.rs:Name` — quote paths with `[`
 (`'app/[id]/page.tsx:Name'`), the shell globs them. Index auto-refreshes;

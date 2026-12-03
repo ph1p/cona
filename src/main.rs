@@ -63,14 +63,61 @@ fn dash_pattern_hint(err: &clap::Error) -> Option<String> {
     ))
 }
 
+/// `replace`'s OLD/NEW pairs accept a leading `-` (`- item` Markdown bullets),
+/// so clap takes every token after the first pair as a pair — `--force`, or
+/// `--read-only`, would be written into the file as text. replace's flags move
+/// to just after `replace`, where clap reads them as flags: the same reading
+/// clap gave them before pairs took hyphens. After a `--` nothing moves.
+fn hoist_replace_flags(mut args: Vec<String>) -> Vec<String> {
+    let Some(at) = args
+        .iter()
+        .skip(1)
+        .position(|a| !a.starts_with('-'))
+        .map(|i| i + 1)
+    else {
+        return args;
+    };
+    let at = match args[at].as_str() {
+        "replace" => at,
+        "edit" if args.get(at + 1).is_some_and(|a| a == "replace") => at + 1,
+        _ => return args,
+    };
+    let end = args[at..]
+        .iter()
+        .position(|a| a == "--")
+        .map_or(args.len(), |i| at + i);
+    // replace's own flags + the globals, off the clap surface so a new flag
+    // cannot drift out of the list; value-taking ones would lose their value
+    use clap::{Args, CommandFactory};
+    let replace = cli::ReplaceArgs::augment_args(clap::Command::new("replace"));
+    let cli = cli::Cli::command();
+    let mut flags: Vec<String> = replace
+        .get_arguments()
+        .chain(cli.get_arguments().filter(|a| a.is_global_set()))
+        .filter(|a| !a.get_action().takes_values())
+        .flat_map(|a| {
+            let long = a.get_long().map(|l| format!("--{l}"));
+            let short = a.get_short().map(|c| format!("-{c}"));
+            long.into_iter().chain(short)
+        })
+        .collect();
+    flags.extend(["--help".into(), "-h".into()]);
+    // stable: flags first, pairs keep their order
+    args[at + 1..end].sort_by_key(|a| !flags.contains(a));
+    args
+}
+
 fn run() -> Result<()> {
-    let cli = Cli::try_parse().unwrap_or_else(|e| match dash_pattern_hint(&e) {
-        Some(hint) => {
-            eprintln!("{hint}");
-            std::process::exit(2);
-        }
-        None => e.exit(),
-    });
+    let cli =
+        Cli::try_parse_from(hoist_replace_flags(std::env::args().collect())).unwrap_or_else(|e| {
+            match dash_pattern_hint(&e) {
+                Some(hint) => {
+                    eprintln!("{hint}");
+                    std::process::exit(2);
+                }
+                None => e.exit(),
+            }
+        });
     if cli.read_only {
         db::set_read_only(true);
         if !read_only_command(&cli.cmd) {
@@ -310,7 +357,9 @@ fn run() -> Result<()> {
                 budget,
                 no_tests,
                 edit,
+                path,
             } = a;
+            let symbol = &scoped_locator(path.as_deref(), symbol);
             queried(&root, t0, "context", symbol, |conn| {
                 if *edit {
                     cmd_context_edit(&root, conn, symbol, *budget, *no_tests, cli.json)
@@ -516,8 +565,8 @@ fn run() -> Result<()> {
         }
         Cmd::Inspect(Inspect::Dead(a)) | Cmd::DeadFlat(a) => {
             let DeadArgs { path, limit } = a;
-            queried(&root, t0, "dead", path.as_deref().unwrap_or(""), |conn| {
-                cmd_dead(&root, conn, path.as_deref(), *limit, cli.json)
+            queried(&root, t0, "dead", &path.join(" "), |conn| {
+                cmd_dead(&root, conn, path, *limit, cli.json)
             })?;
         }
         Cmd::Inspect(Inspect::Tests(a)) | Cmd::TestsFlat(a) => {
@@ -1200,4 +1249,52 @@ fn cmd_setup(root: &Path, scope: Option<SetupScope>, yes: bool) -> Result<()> {
         ])
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod hoist_tests {
+    use super::hoist_replace_flags;
+
+    fn v(s: &[&str]) -> Vec<String> {
+        s.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn trailing_replace_flags_move_before_the_pairs() {
+        assert_eq!(
+            hoist_replace_flags(v(&[
+                "cona",
+                "replace",
+                "f.md",
+                "- a",
+                "- b",
+                "--all",
+                "--read-only"
+            ])),
+            v(&[
+                "cona",
+                "replace",
+                "--all",
+                "--read-only",
+                "f.md",
+                "- a",
+                "- b"
+            ])
+        );
+        assert_eq!(
+            hoist_replace_flags(v(&[
+                "cona", "--json", "edit", "replace", "f", "a", "b", "--force"
+            ])),
+            v(&["cona", "--json", "edit", "replace", "--force", "f", "a", "b"])
+        );
+        // between pairs too (as clap read them before); after `--`, never
+        assert_eq!(
+            hoist_replace_flags(v(&[
+                "cona", "replace", "f", "a", "--all", "- b", "--", "--force", "x"
+            ])),
+            v(&["cona", "replace", "--all", "f", "a", "- b", "--", "--force", "x"])
+        );
+        let grep = v(&["cona", "grep", "x", "--json"]);
+        assert_eq!(hoist_replace_flags(grep.clone()), grep);
+    }
 }

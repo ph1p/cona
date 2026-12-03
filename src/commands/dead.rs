@@ -5,7 +5,7 @@
 //! callbacks, callers outside the repo — the output says, and `[api]` marks
 //! exported items whose callers may live in another repo.
 
-use crate::commands::{clip, jout, par_map, PathFilter, LIMIT_TRAILER};
+use crate::commands::{clip, jout, par_map, path_filters, LIMIT_TRAILER};
 use crate::{db, entries, lang};
 use anyhow::Result;
 use rusqlite::Connection;
@@ -108,7 +108,7 @@ struct Cand {
 pub fn cmd_dead(
     root: &Path,
     conn: &Connection,
-    path_filter: Option<&str>,
+    paths: &[String],
     limit: usize,
     json: bool,
 ) -> Result<(String, i64)> {
@@ -116,7 +116,7 @@ pub fn cmd_dead(
     // replaced it are never counted — every symbol it called would read dead.
     // Checked up front: unlike grep/refs, a stale answer here is not empty.
     let rewalked = crate::commands::rewalk_if_vanished(root, conn);
-    let (out, baseline) = dead_scan(root, conn, path_filter, limit, json)?;
+    let (out, baseline) = dead_scan(root, conn, paths, limit, json)?;
     Ok(if rewalked && !json {
         (format!("{}{out}", crate::commands::STALE_NOTE), baseline)
     } else {
@@ -127,11 +127,12 @@ pub fn cmd_dead(
 fn dead_scan(
     root: &Path,
     conn: &Connection,
-    path_filter: Option<&str>,
+    paths: &[String],
     limit: usize,
     json: bool,
 ) -> Result<(String, i64)> {
-    let pf = PathFilter::new(root, path_filter);
+    // repeatable `--path`: a symbol counts when ANY filter holds it
+    let pfs = path_filters(root, paths);
     // Trait impls (`impl Drop for X`) and protocol extensions (`extension X:
     // P`): their methods are called through the trait, never by this name.
     let mut conforming: HashMap<String, Vec<(i64, i64)>> = HashMap::new();
@@ -193,7 +194,7 @@ fn dead_scan(
         let class = entries::entry_class(&lng, &name, &kind, parent.as_deref(), &sig, &path);
         if unscanned
             || !candidate_kind(&kind)
-            || !pf.ok(&path)
+            || !(pfs.is_empty() || pfs.iter().any(|pf| pf.ok(&path)))
             || entries::is_test_path(&path)
             || entries::is_generated_path(&path)
             || entries::is_test_symbol(&qualified)

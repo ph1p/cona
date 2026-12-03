@@ -608,6 +608,16 @@ pub(crate) fn repo_relative_from(
     rel_of(&abs).unwrap_or_else(|| raw.to_string())
 }
 
+/// Repeatable path scopes (`--exclude-path`, `dead --path`); an unscoped one
+/// (`.`) is dropped — it would hold every path anyway.
+pub(crate) fn path_filters<'a>(root: &Path, paths: &'a [String]) -> Vec<PathFilter<'a>> {
+    paths
+        .iter()
+        .map(|x| PathFilter::new(root, Some(x.as_str())))
+        .filter(PathFilter::is_scoped)
+        .collect()
+}
+
 /// A `--path` filter with the directory question answered ONCE.
 ///
 /// The dir-vs-prefix reading is loop-invariant, but the filter runs per row

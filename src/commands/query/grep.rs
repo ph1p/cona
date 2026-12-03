@@ -4,8 +4,8 @@
 //! only serves `--include-deps`, which searches outside the index.
 
 use crate::commands::{
-    defaults, jout, render_context_blocks, rewalk_if_vanished, shell_quote, GrepOpts, PathFilter,
-    ENCLOSING_SYMBOL_SQL, STALE_NOTE,
+    defaults, jout, path_filters, render_context_blocks, rewalk_if_vanished, shell_quote, GrepOpts,
+    PathFilter, ENCLOSING_SYMBOL_SQL, STALE_NOTE,
 };
 use crate::{db, entries, indexer};
 use anyhow::{anyhow, Result};
@@ -119,7 +119,7 @@ fn select_files(
         let all = if retry { files.clone() } else { Vec::new() };
         files = prefilter_indexed(root, files, &matcher);
         if files.is_empty() && retry {
-            if let Ok(re) = Matcher::build(pattern, ignore_case, true, word) {
+            if let Some(re) = retry_regex(pattern, ignore_case, word) {
                 let hits = prefilter_indexed(root, all, &re);
                 if !hits.is_empty() {
                     matcher = re;
@@ -132,7 +132,7 @@ fn select_files(
     if no_tests {
         files.retain(|f| !entries::is_test_path(f));
     }
-    let skip = exclude_filters(root, exclude);
+    let skip = path_filters(root, exclude);
     files.retain(|f| !skip.iter().any(|x| x.ok(f)));
     let mut note = if fell_back && !json {
         regex_note(&matcher, pattern)
@@ -357,15 +357,6 @@ pub(super) fn render_hits(out: &mut String, scan: &Scan, matcher: &Matcher) {
     }
 }
 
-/// `--exclude-path` scopes; an unscoped one (`.`) excludes nothing.
-pub(super) fn exclude_filters<'a>(root: &Path, exclude: &'a [String]) -> Vec<PathFilter<'a>> {
-    exclude
-        .iter()
-        .map(|x| PathFilter::new(root, Some(x.as_str())))
-        .filter(PathFilter::is_scoped)
-        .collect()
-}
-
 /// The note on a zero-hit literal answered as a regex.
 pub(super) fn regex_note(matcher: &Matcher, pattern: &str) -> String {
     format!(
@@ -465,8 +456,10 @@ fn no_matches(root: &Path, conn: &Connection, pattern: &str, opts: GrepOpts<'_>)
     if let Some(literal) = literal {
         let tried = if !regex_intent(pattern) {
             "verbatim (--regex for a pattern)"
-        } else if Matcher::new(pattern, opts.ignore_case, true).is_ok() {
+        } else if retry_regex(pattern, opts.ignore_case, false).is_some() {
             "verbatim or as a regex"
+        } else if Matcher::new(pattern, opts.ignore_case, true).is_ok() {
+            "verbatim (as a regex it matches every line)"
         } else {
             "verbatim (it is not a valid regex)"
         };
@@ -598,6 +591,22 @@ pub(super) fn regex_intent(pattern: &str) -> bool {
         }
     }
     pattern.len() > 1 && (pattern.starts_with('^') || pattern.ends_with('$'))
+}
+
+/// The regex a zero-hit literal is retried as — `None` when the pattern can
+/// match the empty string. `labels || \[\]` trips `regex_intent` on `\[` but
+/// reads `||` as an empty branch: the retry would answer with every line of
+/// the repo. Tested before `-w` wraps it in `\b…\b`, which hides the
+/// empty branch from an `""` probe while still matching nearly every line.
+pub(super) fn retry_regex(pattern: &str, ignore_case: bool, word: bool) -> Option<Matcher> {
+    let bare = Matcher::new(pattern, ignore_case, true).ok()?;
+    if bare.is_match("") {
+        return None;
+    }
+    if !word {
+        return Some(bare);
+    }
+    Matcher::build(pattern, ignore_case, true, word).ok()
 }
 
 /// Split `grep A B…` positionals into real paths and extra patterns. Agents

@@ -5,7 +5,7 @@
 //! index is used (invariant 2 does not apply: the rows never existed there).
 
 use super::grep::{
-    count_lines, exclude_filters, hit_items, regex_intent, regex_note, render_counts, render_hits,
+    count_lines, hit_items, regex_intent, regex_note, render_counts, render_hits, retry_regex,
     scan_hits, Matcher,
 };
 use super::outline::{render_rows, OutlineRow};
@@ -202,7 +202,7 @@ pub fn cmd_grep_rev(
     }
     let id = resolve(root, rev)?;
     let pf = PathFilter::new(root, opts.path);
-    let skip = exclude_filters(root, opts.exclude);
+    let skip = crate::commands::path_filters(root, opts.exclude);
     let files: Vec<String> = tracked(root, rev)?
         .into_iter()
         .filter(|f| pf.ok(f))
@@ -219,7 +219,7 @@ pub fn cmd_grep_rev(
     };
     // same zero-hit retry as the indexed grep: `\bfoo\b` typed for a regex
     if !opts.regex && regex_intent(pattern) && !any(&matcher) {
-        if let Ok(re) = Matcher::build(pattern, opts.ignore_case, true, opts.word) {
+        if let Some(re) = retry_regex(pattern, opts.ignore_case, opts.word) {
             if any(&re) {
                 note = regex_note(&re, pattern);
                 matcher = re;

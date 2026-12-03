@@ -147,8 +147,25 @@ fn line_range(
             let near = crate::commands::did_you_mean_file(conn, file);
             anyhow::bail!("no file '{file}'{near}")
         }
-        many => Err(ambiguous_file(file, many, &arg[file.len()..])),
+        many => {
+            // `browser.ts:225-275` against a 398-line `browser.ts` and a 17-line
+            // `lsp/browser.ts`: only one file holds line 225, so the range
+            // itself names the file — no candidate is picked over a valid one.
+            let fits: Vec<&String> = many
+                .iter()
+                .filter(|f| reaches_line(&root.join(f), start))
+                .collect();
+            match fits.as_slice() {
+                [one] => Ok(Some(((*one).clone(), start, end))),
+                _ => Err(ambiguous_file(file, many, &arg[file.len()..])),
+            }
+        }
     }
+}
+
+/// Whether the file has at least `line` lines (1-based). Unreadable = no.
+fn reaches_line(path: &Path, line: usize) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|s| s.lines().count() >= line)
 }
 
 /// `'f' is ambiguous` + up to 8 candidate paths, each with `suffix` appended
