@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.16](https://github.com/ph1p/cona/compare/v0.1.15...v0.1.16) - 2026-12-03
+
+### Fixed
+
+- *(show,replace,grep)* agent slips seen in session logs
+
 ## [0.1.15](https://github.com/ph1p/cona/compare/v0.1.14...v0.1.15) - 2026-12-02
 
 ### Added
