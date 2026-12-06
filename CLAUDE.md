@@ -2,11 +2,15 @@
 
 Token-efficient code-navigation CLI for AI agents. Rust + tree-sitter + SQLite.
 
+**Dogfooding rule:** in THIS repo, cona misbehaving is a bug to fix (or a
+task to raise with the user), not friction to report. Do NOT append to
+`~/.claude/cona-feedback.md` from here — that log is for other projects.
+
 ## Build & Test
 
 ```sh
 cargo build --release        # → target/release/cona
-cargo test                   # 408 tests (AR=/usr/bin/ar if Homebrew binutils' GNU ar is on PATH — it breaks the build.rs archives): unit (db, deps, diffmap, editing, entries, fuzzy, gitmap, graph, hook, install, lang, mcp, receiver, resolve, ui) + integration (tests/basic/, incl. MCP handshake)
+cargo test                   # 411 tests (AR=/usr/bin/ar if Homebrew binutils' GNU ar is on PATH — it breaks the build.rs archives): unit (db, deps, diffmap, editing, entries, fuzzy, gitmap, graph, hook, install, lang, mcp, receiver, resolve, ui) + integration (tests/basic/, incl. MCP handshake)
 cd src/resolve-helper && cargo build --release   # → cona-resolve-helper (separate crate, own tree-sitter 0.24 runtime)
 ```
 
@@ -129,7 +133,11 @@ src/db/          SQLite: per-project DB + global.db (registry/usage/meta).
    where there was none. `rename` keeps no baseline (unparsable = `--force`).
 4. `locate_symbol` throws on ambiguity with a candidate list — never silently
    picks. Call/selector syntax (`run()`, Swift `theme(named:)`) is stripped
-   first (`strip_call_suffix`) — no indexed name holds a `(`. Escape
+   first (`strip_call_suffix`) — no indexed name holds a `(`. A `::` path
+   with no row (`db::file_indexed`, `crate::T::m`) retries as `T.m`, then the
+   bare name in files the module path names, then anywhere (`locate_rows`).
+   A miss refreshes stale files first (`refresh_stale`) — an edit made
+   outside cona must not read as "a local". Escape
    hatches: `Parent.Name`, `--kind`, `file.rs:Name` (path or
    `/`-guarded path suffix — the exact shape the candidate list prints).
    `cmd_show` auto-renders SMALL ambiguities (≤3 candidates, ≤400 total lines,

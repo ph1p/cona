@@ -699,6 +699,17 @@ pub(crate) const STALE_NOTE: &str =
 /// An indexed path missing on disk means the walk predates a move/delete
 /// (`git mv`, a branch switch): the index still lists what is gone and misses
 /// what replaced it. Re-walks once; `true` = the index changed, answer again.
+/// Reindex every indexed file whose mtime/size changed on disk — one stat
+/// per file, so cheap enough for a miss path. True if any was refreshed.
+pub(crate) fn refresh_stale(root: &Path, conn: &Connection) -> bool {
+    let paths: Vec<String> = indexed_files(conn)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    indexer::refresh_files(root, conn, paths.iter().map(String::as_str)).any_refreshed
+}
+
 pub(crate) fn rewalk_if_vanished(root: &Path, conn: &Connection) -> bool {
     let vanished = || -> rusqlite::Result<bool> {
         let mut stmt = conn.prepare("SELECT path FROM files")?;
@@ -881,6 +892,12 @@ pub(crate) fn locate_fresh(
     if pool.is_empty() && index_unseen_locator(root, conn, symbol) {
         pool = locate_candidates(conn, symbol, kind)?;
     }
+    // a file edited outside cona (no PostToolUse refresh) can define the
+    // name since the walk: refresh stale files before the miss error calls
+    // it "a local" or "not found"
+    if pool.is_empty() && refresh_stale(root, conn) {
+        pool = locate_candidates(conn, symbol, kind)?;
+    }
     let located = pick_located(conn, symbol, kind, pool)?;
     if indexer::is_stale(root, conn, &located.0) {
         indexer::reindex_file(root, conn, &located.0)?;
@@ -1029,7 +1046,48 @@ pub fn scoped_locator(path: Option<&str>, symbol: &str) -> String {
 }
 
 /// Raw candidate rows plus the bare name after stripping a `path:` prefix.
+/// A `::` path the index has no row for (`db::file_indexed`,
+/// `crate::Foo::bar`) retries the way cona names things: `Foo.bar` first,
+/// then the bare name in files the module path names (`db` → `src/db/…`),
+/// then the bare name anywhere — ambiguity still errors (inv. 4).
 fn locate_rows(
+    conn: &Connection,
+    symbol: &str,
+    kind: Option<&str>,
+) -> Result<(Vec<Located>, String)> {
+    let found = locate_rows_exact(conn, symbol, kind)?;
+    let symbol = strip_call_suffix(symbol);
+    if !found.0.is_empty() || !symbol.contains("::") || split_locator(symbol).is_some() {
+        return Ok(found);
+    }
+    let segs: Vec<&str> = symbol
+        .split("::")
+        .filter(|s| !s.is_empty() && !matches!(*s, "crate" | "self" | "super"))
+        .collect();
+    let Some((name, mods)) = segs.split_last() else {
+        return Ok(found);
+    };
+    // `A::B::m` → `A.B.m`, then `B.m`: the qualified forms cona indexes
+    for start in 0..mods.len() {
+        let dotted = segs[start..].join(".");
+        let rows = locate_rows_exact(conn, &dotted, kind)?;
+        if !rows.0.is_empty() {
+            return Ok(rows);
+        }
+    }
+    let (rows, bare) = locate_rows_exact(conn, name, kind)?;
+    let in_module = |path: &str| {
+        let parts: Vec<&str> = path
+            .split('/')
+            .map(|p| p.rsplit_once('.').map_or(p, |(stem, _)| stem))
+            .collect();
+        mods.iter().all(|m| parts.contains(m))
+    };
+    let scoped: Vec<Located> = rows.iter().filter(|r| in_module(&r.0)).cloned().collect();
+    Ok((if scoped.is_empty() { rows } else { scoped }, bare))
+}
+
+fn locate_rows_exact(
     conn: &Connection,
     symbol: &str,
     kind: Option<&str>,

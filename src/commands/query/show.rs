@@ -347,9 +347,10 @@ fn show_one(
     disclose_others: bool,
 ) -> Result<(String, i64)> {
     let located = locate_fresh(root, conn, symbol, opts.kind)?;
-    // `file:Name` / `Parent.Name` that resolved exactly already says which
+    // `file:Name` / `Parent.Name` / `mod::Name` that resolved already says which
     // one — same-named symbols elsewhere are noise, not a disclosure.
     let narrowed = crate::commands::split_locator(symbol).is_some()
+        || symbol.contains("::")
         || (located.3 == crate::commands::strip_call_suffix(symbol)
             && db::name_tail(&located.3) != located.3);
     show_located(

@@ -1736,3 +1736,51 @@ fn index_from_hook_refreshes_only_the_named_file() {
     assert!(names("beta2").contains("b.rs"), "fallback walk ran");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// `show db::open` — a Rust module path — resolves the way cona names things
+// (`Type.method`, bare name in the module's files); and a fn written into a
+// file outside cona (no hook refresh) is found, not called "a local".
+#[test]
+fn module_paths_and_out_of_band_edits_resolve() {
+    use std::process::Command;
+    let dir = std::env::temp_dir().join(format!("cona-modpath-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src/db")).unwrap();
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    std::fs::write(dir.join("src/db/mod.rs"), "pub fn open() -> u8 { 1 }\n").unwrap();
+    std::fs::write(
+        dir.join("src/net.rs"),
+        "pub fn open() -> u8 { 2 }\npub struct Conn;\nimpl Conn {\n    pub fn close(&self) {}\n}\n",
+    )
+    .unwrap();
+    let bin = env!("CARGO_BIN_EXE_cona");
+    let run = |args: &[&str]| -> (bool, String) {
+        let o = Command::new(bin)
+            .args(args)
+            .env("CONA_DATA_DIR", dir.join(".cona-data"))
+            .env("CONA_NO_STATS", "1")
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        (
+            o.status.success(),
+            String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr),
+        )
+    };
+    run(&["index"]);
+
+    let (ok, out) = run(&["show", "db::open"]);
+    assert!(ok && out.contains("src/db/mod.rs") && !out.contains("src/net.rs"), "{out}");
+    let (ok, out) = run(&["show", "crate::net::Conn::close"]);
+    assert!(ok && out.contains("fn close"), "{out}");
+
+    // edited outside cona: the index still has the old file
+    std::fs::write(
+        dir.join("src/net.rs"),
+        "pub fn open() -> u8 { 2 }\npub fn fresh() -> u8 { 3 }\n",
+    )
+    .unwrap();
+    let (ok, out) = run(&["show", "fresh"]);
+    assert!(ok && out.contains("fn fresh"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
