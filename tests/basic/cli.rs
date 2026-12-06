@@ -846,7 +846,10 @@ fn agent_slips_recover() {
     );
     // the MCP comma list typed at the CLI
     let (out, ok) = run(&["show", "alpha,beta"]);
-    assert!(ok && out.contains("fn alpha") && out.contains("fn beta"), "{out}");
+    assert!(
+        ok && out.contains("fn alpha") && out.contains("fn beta"),
+        "{out}"
+    );
     let (out, ok) = run(&["outline", "lib/b.rs"]);
     assert!(
         ok && out.contains("outlining sub/b.rs") && out.contains("gamma"),
@@ -1770,7 +1773,10 @@ fn module_paths_and_out_of_band_edits_resolve() {
     run(&["index"]);
 
     let (ok, out) = run(&["show", "db::open"]);
-    assert!(ok && out.contains("src/db/mod.rs") && !out.contains("src/net.rs"), "{out}");
+    assert!(
+        ok && out.contains("src/db/mod.rs") && !out.contains("src/net.rs"),
+        "{out}"
+    );
     let (ok, out) = run(&["show", "crate::net::Conn::close"]);
     assert!(ok && out.contains("fn close"), "{out}");
 
