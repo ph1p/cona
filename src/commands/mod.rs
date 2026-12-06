@@ -467,17 +467,32 @@ pub(crate) fn files_named(conn: &Connection, f: &str) -> Vec<String> {
 /// (`src/cli/commands/tunnel.ts` → `src/core/tunnel.ts`), or empty. Agents
 /// misremember the directory far more often than the name.
 pub(crate) fn did_you_mean_file(conn: &Connection, f: &str) -> String {
-    let base = f.rsplit('/').next().unwrap_or(f);
-    if base == f {
-        // a bare name already missed files_named — the base lookup is the same query
-        return String::new();
-    }
-    let mut hits = files_named(conn, base);
+    let mut hits = base_name_hits(conn, f).unwrap_or_default();
     if hits.is_empty() {
         return String::new();
     }
     hits.truncate(3);
     format!(" — did you mean {}?", hits.join(", "))
+}
+
+/// The ONE indexed file sharing `f`'s file name, when `f` itself names
+/// nothing — `crates/x/src/chrome/host.rs` typed for `crates/x/src/host.rs`.
+/// Read-only commands answer from it (with a note) instead of erroring with
+/// a did-you-mean the agent then retypes: a turn per slip in session logs.
+/// Two or more candidates → `None` (that stays a did-you-mean: never pick).
+pub(crate) fn sole_file_named(conn: &Connection, f: &str) -> Option<String> {
+    if !f.rsplit('/').next().unwrap_or(f).contains('.') {
+        return None;
+    }
+    let mut hits = base_name_hits(conn, f)?;
+    (hits.len() == 1).then(|| hits.remove(0))
+}
+
+/// Indexed files sharing `f`'s basename (`suffix_like` anchors at `/`).
+/// `None` for a bare name: it already missed `files_named`, the same query.
+fn base_name_hits(conn: &Connection, f: &str) -> Option<Vec<String>> {
+    let base = f.rsplit('/').next().unwrap_or(f);
+    (base != f).then(|| files_named(conn, base))
 }
 
 /// `files_named` narrowed to `scope` (`--path`). Nothing left under it → the
@@ -595,15 +610,24 @@ pub(crate) fn repo_relative_from(
         }
         out
     };
-    // CWD reading first; the root reading only when it alone exists.
+    // CWD reading first; then each ancestor up to the root, nearest first,
+    // only when that reading exists. An agent in `rust/crates/x/src` writing
+    // `crates/x/src/f.rs` means the path from an ancestor, not cwd + path.
     let abs = if Path::new(&raw_norm).is_absolute() {
         lexical(Path::new("/"))
     } else {
         let from_cwd = lexical(cwd);
-        let from_root = (cwd != root && !exists(&from_cwd))
-            .then(|| lexical(root))
-            .filter(|p| exists(p));
-        from_root.unwrap_or(from_cwd)
+        if cwd == root || exists(&from_cwd) {
+            from_cwd
+        } else {
+            cwd.ancestors()
+                .skip(1)
+                .take_while(|a| a.starts_with(root) && *a != root)
+                .chain(std::iter::once(root))
+                .map(lexical)
+                .find(|p| exists(p))
+                .unwrap_or(from_cwd)
+        }
     };
     rel_of(&abs).unwrap_or_else(|| raw.to_string())
 }
@@ -1471,6 +1495,8 @@ mod tests {
             assert!(!PathFilter::new(root, Some(f)).is_scoped());
         }
         assert_eq!(scoped_locator(Some("."), "run"), "run");
+        assert!(PathFilter::new(root, None).ok("anything/at/all.rs"));
+        assert!(!PathFilter::new(root, Some("tests")).ok("src/db.rs"));
     }
 
     #[test]
@@ -1503,6 +1529,14 @@ mod tests {
             repo_relative_from("src/commands", sub, root, on_disk),
             "src/commands"
         );
+        // path written from an intermediate ancestor, not cwd or root
+        let deep = Path::new("/r/rust/crates/x/src");
+        let in_crates = |p: &Path| p == Path::new("/r/rust/crates/x/src/f.rs") || on_disk(p);
+        assert_eq!(
+            repo_relative_from("crates/x/src/f.rs", deep, root, in_crates),
+            "rust/crates/x/src/f.rs"
+        );
+        assert_eq!(repo_relative_from("docs", deep, root, in_crates), "docs");
         // prefix that exists nowhere → cwd reading
         assert_eq!(repo_relative_from("comm", sub, root, on_disk), "src/comm");
         // trailing slash kept (directory-only reading), `..` resolved
@@ -1525,13 +1559,6 @@ mod tests {
             repo_relative_from("src/comm", root, root, on_disk),
             "src/comm"
         );
-    }
-
-    #[test]
-    fn path_filter_none_matches_everything() {
-        let root = Path::new("/nonexistent-cona-test-root");
-        assert!(PathFilter::new(root, None).ok("anything/at/all.rs"));
-        assert!(!PathFilter::new(root, Some("tests")).ok("src/db.rs"));
     }
 
     #[test]

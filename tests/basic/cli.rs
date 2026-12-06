@@ -838,11 +838,28 @@ fn agent_slips_recover() {
         ok && out.contains("sub/b.rs:1-1") && out.contains("gamma"),
         "{out}"
     );
-    // wrong directory → did-you-mean, not "symbol '1' not found"
+    // wrong directory, unique basename → that file, with a note
     let (out, ok) = run(&["show", "lib/b.rs:1"]);
-    assert!(!ok && out.contains("did you mean sub/b.rs"), "{out}");
+    assert!(
+        ok && out.contains("showing sub/b.rs") && out.contains("gamma"),
+        "{out}"
+    );
+    // the MCP comma list typed at the CLI
+    let (out, ok) = run(&["show", "alpha,beta"]);
+    assert!(ok && out.contains("fn alpha") && out.contains("fn beta"), "{out}");
     let (out, ok) = run(&["outline", "lib/b.rs"]);
-    assert!(!ok && out.contains("did you mean sub/b.rs"), "{out}");
+    assert!(
+        ok && out.contains("outlining sub/b.rs") && out.contains("gamma"),
+        "{out}"
+    );
+    let (out, ok) = run(&["grep", "gamma", "--path", "lib/b.rs"]);
+    assert!(
+        ok && out.contains("searched sub/b.rs") && out.contains("sub/b.rs:1"),
+        "{out}"
+    );
+    // basename nowhere → did-you-mean / error stays
+    let (out, ok) = run(&["outline", "lib/zz.rs"]);
+    assert!(!ok && out.contains("no file"), "{out}");
 
     // symbol misses inline their closest names
     let (out, ok) = run(&["show", "alph"]);
@@ -1646,4 +1663,76 @@ fn refs_fallback_drops_sites_on_another_receiver_type() {
         assert!(out.contains(kept), "missing {kept}: {out}");
     }
     assert!(!out.contains("  5:") && !out.contains("  12:"), "{out}");
+}
+
+/// PostToolUse `index --from-hook` refreshes only the file the payload names:
+/// an edited symbol and a new file show up, an untouched stale file does NOT
+/// (proof no walk ran), a gitignored file stays out, and an empty payload
+/// falls back to the full walk.
+#[test]
+fn index_from_hook_refreshes_only_the_named_file() {
+    use std::io::Write as _;
+    let dir = std::env::temp_dir().join(format!("cona-from-hook-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = dir.join(".cona-data");
+    let run = |args: &[&str], stdin: &str| {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_cona"))
+            .args(args)
+            .env("CONA_DATA_DIR", &data)
+            .current_dir(&dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let _ = std::process::Command::new("git")
+        .arg("init")
+        .arg("-q")
+        .current_dir(&dir)
+        .status();
+    std::fs::write(dir.join(".gitignore"), "gen.rs\n.cona-data/\n").unwrap();
+    std::fs::write(dir.join("a.rs"), "fn alpha() {}\n").unwrap();
+    std::fs::write(dir.join("b.rs"), "fn beta() {}\n").unwrap();
+    assert!(run(&["index", "--quiet"], "").status.success());
+
+    std::fs::write(dir.join("a.rs"), "fn alpha2() {}\n").unwrap();
+    std::fs::write(dir.join("b.rs"), "fn beta2() {}\n").unwrap();
+    std::fs::write(dir.join("c.rs"), "fn gamma() {}\n").unwrap();
+    std::fs::write(dir.join("gen.rs"), "fn generated() {}\n").unwrap();
+    let hook = |file: &str| {
+        let p = dir.join(file);
+        let payload = serde_json::json!({"tool_input": {"file_path": p}}).to_string();
+        let out = run(&["index", "--quiet", "--from-hook"], &payload);
+        assert!(out.status.success(), "{out:?}");
+    };
+    hook("a.rs");
+    hook("c.rs");
+    hook("gen.rs");
+    let names = |db_query: &str| {
+        let out = run(&["--read-only", "find", db_query], "");
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    assert!(names("alpha2").contains("a.rs"), "edited file refreshed");
+    assert!(names("gamma").contains("c.rs"), "new file indexed");
+    assert!(!names("beta2").contains("b.rs"), "no walk: b.rs untouched");
+    assert!(
+        !names("generated").contains("gen.rs"),
+        "gitignored file stays out"
+    );
+
+    // no file in the payload → full walk picks up b.rs
+    assert!(run(&["index", "--quiet", "--from-hook"], "{}")
+        .status
+        .success());
+    assert!(names("beta2").contains("b.rs"), "fallback walk ran");
+    let _ = std::fs::remove_dir_all(&dir);
 }

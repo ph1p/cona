@@ -77,6 +77,7 @@ fn select_files(
     let mut matcher = Matcher::build(pattern, ignore_case, regex, word)?;
     let pf = PathFilter::new(root, path_filter);
     let mut fell_back = false;
+    let mut scope_note = String::new();
     let mut stmt = conn.prepare("SELECT path FROM files ORDER BY path")?;
     let mut files: Vec<String> = stmt.query_map([], |r| r.get(0))?.flatten().collect();
     if include_deps {
@@ -108,7 +109,21 @@ fn select_files(
             // A scope holding no indexed file is the real answer — searching
             // on would report "no matches", which reads as "the code isn't
             // there". A file created since the walk is indexed on the spot.
-            files = unseen_scope(root, conn, pf.as_str())?;
+            match unseen_scope(root, conn, pf.as_str()) {
+                Ok(f) => files = f,
+                Err(e) => {
+                    let p = pf.as_str();
+                    if root.join(p).exists() {
+                        return Err(e);
+                    }
+                    let Some(f) = crate::commands::sole_file_named(conn, p) else {
+                        return Err(e);
+                    };
+                    scope_note =
+                        format!("note: no file '{p}' — searched {f}, the only file of that name\n");
+                    files = vec![f];
+                }
+            }
         }
         // `\bstate\b`, `\.alarm`, `a|b`: grep habits that match nothing
         // verbatim. Agents rarely retry an empty answer — they conclude the code
@@ -139,6 +154,16 @@ fn select_files(
     } else {
         String::new()
     };
+    if !json {
+        note.insert_str(0, &scope_note);
+        // the retry's own note already prints the salvaged source
+        if regex && !fell_back && salvaged_regex(pattern) {
+            note.push_str(&format!(
+                "note: invalid regex — branches that do not parse were matched literally: '{}'\n",
+                matcher.source(pattern)
+            ));
+        }
+    }
     // Codegen/lockfile hits bury hand-written ones (`routeTree.gen.ts` lists
     // every route). Fold them into one line — but only when something else
     // matched, so a search that only generated code answers still answers.
@@ -598,6 +623,73 @@ pub(super) fn regex_intent(pattern: &str) -> bool {
 /// reads `||` as an empty branch: the retry would answer with every line of
 /// the repo. Tested before `-w` wraps it in `\b…\b`, which hides the
 /// empty branch from an `""` probe while still matching nearly every line.
+/// Top-level `|` branches of a regex (unescaped, outside `[...]`); invalid
+/// branches escaped. None when there is one branch or none was invalid.
+pub(super) fn salvage_branches(src: &str) -> Option<String> {
+    let (mut branches, mut cur, mut esc, mut class) = (Vec::new(), String::new(), false, false);
+    for c in src.chars() {
+        match c {
+            _ if esc => esc = false,
+            '\\' => esc = true,
+            '[' => class = true,
+            ']' => class = false,
+            '|' if !class => {
+                branches.push(std::mem::take(&mut cur));
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(c);
+    }
+    branches.push(cur);
+    if branches.len() < 2 || branches.iter().any(|b| b.is_empty()) {
+        return None;
+    }
+    if branches.iter().all(|b| regex::Regex::new(b).is_ok()) {
+        return None;
+    }
+    let out: Vec<String> = branches
+        .iter()
+        .map(|b| match regex::Regex::new(b) {
+            Ok(_) => b.clone(),
+            Err(_) => regex::escape(b),
+        })
+        .collect();
+    Some(out.join("|"))
+}
+
+/// The branches of a grep BRE alternation `a\|b`, or `None` when there is
+/// none. Only a `\|` whose backslash is itself unescaped splits:
+/// `contains("\\|")` is an escaped backslash followed by a plain `|`. An
+/// empty branch (`\|x`, `a\|\|b`, `x\|`) would match every line, so that
+/// `\|` was never alternation but the literal pipe a Rust regex reads it as
+/// (`\| *tee`): `None` too.
+pub(super) fn bre_branches(pattern: &str) -> Option<Vec<&str>> {
+    let (bytes, mut out, mut start, mut i) = (pattern.as_bytes(), Vec::new(), 0, 0);
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            if bytes.get(i + 1) == Some(&b'|') {
+                out.push(&pattern[start..i]);
+                start = i + 2;
+            }
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    if out.is_empty() {
+        return None;
+    }
+    out.push(&pattern[start..]);
+    (!out.iter().any(|b| b.is_empty())).then_some(out)
+}
+
+/// Did `Matcher::new(pattern, _, true)` only compile through `salvage_branches`?
+pub(super) fn salvaged_regex(pattern: &str) -> bool {
+    let src = bre_branches(pattern).map_or_else(|| pattern.to_string(), |b| b.join("|"));
+    regex::Regex::new(&src).is_err() && salvage_branches(&src).is_some()
+}
+
 pub(super) fn retry_regex(pattern: &str, ignore_case: bool, word: bool) -> Option<Matcher> {
     let bare = Matcher::new(pattern, ignore_case, true).ok()?;
     if bare.is_match("") {
@@ -664,33 +756,29 @@ impl Matcher {
         // Verbatim it matches nothing ("the code doesn't exist"), so it means
         // either branch: literals stay literal; under --regex it becomes `|`
         // (a literal pipe there is `[|]`).
-        // An empty branch (`\|x`, `a\|\|b`, `x\|`) would match every line, so
-        // that `\|` was never alternation: it is the literal pipe a Rust regex
-        // reads it as (`\| *tee`). The pattern then goes through verbatim.
-        if pattern.contains("\\|") && !pattern.split("\\|").any(str::is_empty) {
+        // An empty branch never is (`bre_branches`); the pattern then goes
+        // through verbatim.
+        if let Some(branches) = bre_branches(pattern) {
             // A branch holding another escape (`run\b\|\.alarm`) is grep BRE
             // through and through — escaping it again would hunt for a literal
             // backslash. Read the whole pattern as the regex it was written as.
             // If it doesn't compile that way, the branches stay literal.
-            let bre = pattern.split("\\|").any(|b| b.contains('\\'));
-            let literal = crate::search::any_of(pattern.split("\\|"));
+            let bre = branches.iter().any(|b| b.contains('\\'));
+            let literal = crate::search::any_of(branches.iter().copied());
+            let joined = branches.join("|");
             if bre && !regex {
                 // Either reading may be the one meant (`\(` is a regex escape
                 // AND Swift interpolation), so match both rather than guess.
-                let both = format!("(?:{})|{literal}", pattern.replace("\\|", "|"));
+                let both = format!("(?:{joined})|{literal}");
                 if let Ok(m) = Self::compile(&both, ignore_case) {
                     return Ok(m);
                 }
             }
-            let alt = if regex {
-                pattern.replace("\\|", "|")
-            } else {
-                literal
-            };
             // Compiled directly, never through `new` again: an escaped branch
             // holds `\|` itself (`regex::escape("||")`), which a second pass
-            // would split into an empty branch that matches every line.
-            return Self::compile(&alt, ignore_case);
+            // would split into an empty branch that matches every line. An
+            // escaped literal always compiles, so salvage only touches --regex.
+            return Self::compile_salvaged(if regex { &joined } else { &literal }, ignore_case);
         }
         if !regex {
             let needle = if ignore_case {
@@ -703,7 +791,19 @@ impl Matcher {
                 ignore_case,
             });
         }
-        Self::compile(pattern, ignore_case)
+        Self::compile_salvaged(pattern, ignore_case)
+    }
+
+    /// `compile`, but an alternation whose branches do not all parse
+    /// (`fn frame(|fn match_row`: grep habit, `(` meant literally) keeps the
+    /// branches that do and escapes the rest. A single invalid branch stays
+    /// an error — there is no reading to salvage. `salvaged_regex` names it.
+    fn compile_salvaged(pattern: &str, ignore_case: bool) -> Result<Self> {
+        Self::compile(pattern, ignore_case).or_else(|e| {
+            salvage_branches(pattern)
+                .and_then(|s| Self::compile(&s, ignore_case).ok())
+                .ok_or(e)
+        })
     }
 
     fn compile(pattern: &str, ignore_case: bool) -> Result<Self> {
@@ -1032,6 +1132,15 @@ mod tests {
     fn invalid_regex_is_an_error_not_a_literal_fallback() {
         // Silently searching `foo(` verbatim would answer a different question.
         assert!(Matcher::new("foo(", false, true).is_err());
+        // an alternation keeps its valid branches, escapes the broken ones
+        let m = Matcher::new(r"fn frame(|fn search\(|fn x\b", false, true).unwrap();
+        assert!(m.is_match("fn frame(a)") && m.is_match("fn search(") && m.is_match("fn x()"));
+        assert!(!m.is_match("fn framed"));
+        let b = Matcher::new(r"fn show\b\|fn show(", false, true).unwrap();
+        assert!(b.is_match("fn show(x)") && b.is_match("fn show ") && !b.is_match("fn shown"));
+        assert!(salvaged_regex(r"a(|b") && !salvaged_regex("a|b") && !salvaged_regex("a("));
+        // brackets: a `|` inside a class is not a branch
+        assert!(salvage_branches(r"[|(]x").is_none());
         assert!(Matcher::new("foo(", false, false).is_ok());
     }
 
@@ -1084,6 +1193,10 @@ mod tests {
         assert!(Matcher::new(r"f(\|\.x", false, false)
             .unwrap()
             .is_match("f("));
+        // an escaped backslash before `|` is no alternation: one literal
+        let e = Matcher::new(r#"contains("\\|")"#, false, false).unwrap();
+        assert!(e.is_match(r#"if p.contains("\\|") {"#));
+        assert!(!e.is_match(r#"")"#));
     }
 
     #[test]

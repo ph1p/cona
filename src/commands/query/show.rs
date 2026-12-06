@@ -144,6 +144,12 @@ fn line_range(
     match crate::commands::files_named_in(conn, file, scope).as_slice() {
         [one] => Ok(Some((one.clone(), start, end))),
         [] => {
+            // `lib/b.rs:10` when the repo's only `b.rs` is `sub/b.rs`: one dir
+            // off, not a different file. The header prints the real path.
+            if let Some(only) = crate::commands::sole_file_named(conn, file) {
+                eprintln!("note: no file '{file}' — showing {only}, the only file of that name");
+                return Ok(Some((only, start, end)));
+            }
             let near = crate::commands::did_you_mean_file(conn, file);
             anyhow::bail!("no file '{file}'{near}")
         }

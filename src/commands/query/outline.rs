@@ -124,6 +124,13 @@ pub fn cmd_outline(
                      or search it with `cona grep <pattern> --path {file}`"
                 );
             }
+            if let Some(only) = crate::commands::sole_file_named(conn, file).filter(|_| !json) {
+                let (out, saved) = cmd_outline(root, conn, &only, show_sig, json)?;
+                return Ok((
+                    format!("note: no file '{file}' — outlining {only}, the only file of that name\n{out}"),
+                    saved,
+                ));
+            }
             let near = crate::commands::did_you_mean_file(conn, file);
             if !near.is_empty() {
                 bail!("no file '{file}' in the index{near}");

@@ -37,7 +37,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "PATH=\"$PATH:$HOME/.local/bin\"; command -v cona >/dev/null 2>&1 && cona index --quiet || :"
+            "command": "PATH=\"$PATH:$HOME/.local/bin\"; command -v cona >/dev/null 2>&1 && cona index --quiet --from-hook || :"
           }
         ]
       },

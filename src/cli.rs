@@ -90,6 +90,11 @@ pub struct IndexArgs {
     /// stdout after indexing — wired to the SessionStart hook.
     #[arg(long)]
     pub session_start: bool,
+    /// Read a PostToolUse hook payload from stdin and refresh only the file
+    /// it names (tool_input.file_path) — no tree walk. Falls back to the full
+    /// walk when the payload names no file.
+    #[arg(long)]
+    pub from_hook: bool,
 }
 
 #[derive(clap::Args)]
@@ -238,8 +243,9 @@ pub struct GrepArgs {
     /// Case-insensitive match
     #[arg(short = 'i', long)]
     pub ignore_case: bool,
-    /// Treat the pattern as a regular expression (Rust regex syntax)
-    #[arg(short = 'e', long)]
+    /// Treat the pattern as a regular expression (Rust regex syntax); -E
+    /// accepted as grep's spelling
+    #[arg(short = 'e', short_alias = 'E', long)]
     pub regex: bool,
     #[arg(long, default_value_t = defaults::GREP_LIMIT)]
     pub limit: usize,

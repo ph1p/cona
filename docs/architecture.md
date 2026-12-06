@@ -265,6 +265,9 @@ src/indexer.rs   3-phase: walk → parallel parse → one write transaction.
                  MAX_FILE_BYTES (512 KB) keep index small. watch_project
                  (`index --watch`, notify, 300ms debounce) runs through
                  index_project — the ONE write path.
+                 PostToolUse runs `index --quiet --from-hook`
+                 (refresh_from_hook): the edited file from the payload only,
+                 stale-checked; no file named → full walk.
                  SessionStart runs `index --quiet --session-start`, the
                  UNATTENDED variant: it refuses $HOME and the fs root outright
                  (exit 0, no context — a session opened in ~ must not walk the

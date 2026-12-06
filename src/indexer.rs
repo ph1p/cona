@@ -578,6 +578,48 @@ pub fn index_unseen(root: &Path, conn: &Connection, rel: &str) -> Result<usize, 
     reindex_file(root, conn, rel).map_err(|e| e.to_string())
 }
 
+/// PostToolUse (`index --from-hook`): refresh only the file the payload's
+/// `tool_input.file_path` (or `notebook_path`) names. `None` = the payload
+/// names no existing file — the caller falls back to the full walk (which
+/// also notices removals). A file outside `root` refreshes nothing: walking
+/// this tree for an edit elsewhere was pure cost. A new file goes through
+/// `index_unseen`, so gitignored/excluded/oversized paths stay out exactly as
+/// the walk would leave them.
+pub fn refresh_from_hook(root: &Path, input: impl std::io::Read) -> Option<Result<usize>> {
+    let v: serde_json::Value = serde_json::from_reader(input).ok()?;
+    let ti = &v["tool_input"];
+    let raw = ti["file_path"]
+        .as_str()
+        .or_else(|| ti["notebook_path"].as_str())?;
+    let mut path = PathBuf::from(raw);
+    if path.is_relative() {
+        path = PathBuf::from(v["cwd"].as_str()?).join(path);
+    }
+    let path = path.canonicalize().ok()?;
+    // canonical only for the prefix test: the DB is keyed by `root` as given
+    let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let Ok(rel) = path.strip_prefix(&canon) else {
+        return Some(Ok(0));
+    };
+    let rel = rel
+        .to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    Some(refresh_one(root, &rel))
+}
+
+fn refresh_one(root: &Path, rel: &str) -> Result<usize> {
+    let conn = db::open_project_db(root)?;
+    if !db::file_indexed(&conn, rel) {
+        // skipped (gitignored, no language, …) is a normal outcome, not an error
+        return Ok(index_unseen(root, &conn, rel).unwrap_or(0));
+    }
+    if is_stale(root, &conn, rel) {
+        reindex_file(root, &conn, rel)
+    } else {
+        Ok(0)
+    }
+}
+
 pub fn reindex_file(root: &Path, conn: &Connection, rel: &str) -> Result<usize> {
     if db::is_read_only() {
         bail!("{rel} changed since it was indexed; cannot refresh in read-only mode (run `cona index` from a writable environment)");

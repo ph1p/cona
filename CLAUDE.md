@@ -69,7 +69,11 @@ src/indexer.rs   3-phase: walk → parallel parse → one write transaction.
                  $HOME/fs-root outright (exit 0, no context) and takes
                  db::IndexLock so N sessions opening together produce ONE walk,
                  not N. A typed `cona index` still warns-and-indexes and never
-                 dedupes — the user asked for a walk.
+                 dedupes — the user asked for a walk. PostToolUse runs
+                 `index --quiet --from-hook` (`refresh_from_hook`): reads the
+                 payload's tool_input.file_path and refreshes THAT file only
+                 (~10ms vs a ~300ms+ walk on every Edit/Write); no named file →
+                 full walk. Installer marker stays "index --quiet" (self-heals).
                  `index_unseen` indexes ONE file created since the walk on
                  demand (outline / `file:Sym`), or names why the walk skips it
                  (`skip_reason`) instead of sending the agent to `cona index`.
@@ -289,11 +293,18 @@ binary-download path prints its own next-steps heredoc — keep the two in sync.
   separate projects — a submodule shared by two repos is indexed twice.
   Unregistered nested repos (a `.git` with no `.gitmodules` entry) stay skipped.
 - `--path` (CLI) is a shell path: resolved CWD-relative at the clap boundary
-  (`commands::repo_relative`; a path that only exists from the root keeps that
-  reading; `.` = the CWD, so at the root no filter). MCP paths stay root-relative. It resolves
+  (`commands::repo_relative`; a path that only exists from an ancestor of the
+  CWD — nearest first, root last — keeps that reading; `.` = the CWD, so at the
+  root no filter). A file path (grep `--path`, `outline`, `show f:N`) naming no
+  indexed file whose BASENAME is unique in the index answers from that file
+  with a `note:` (`sole_file_named`) — one dir off, not a different file. MCP paths stay root-relative. It resolves
   directory-vs-prefix by stat-ing the filter, so a filter that
   names a dir which no longer exists on disk degrades to the prefix reading.
-- `grep` matches literally by DEFAULT, regex only on `--regex`/`-e`. Literal is
+- `grep` matches literally by DEFAULT, regex only on `--regex`/`-e`/`-E`. An
+  invalid regex alternation (`fn f(|fn g`) keeps the branches that parse and
+  escapes the rest (`salvage_branches`, `note:`); a single invalid branch still
+  errors. `grep -- PAT --path X` hoists grep's flags back before `--`
+  (`hoist_grep_flags`). Literal is
   the default because `foo.bar`/`Vec<T>` are ordinary code — reinterpreting them
   would change what existing queries mean. `regex` is a direct dependency at
   zero cost: it was already in `Cargo.lock` via `tree-sitter` (`cargo tree -i
@@ -303,7 +314,8 @@ binary-download path prints its own next-steps heredoc — keep the two in sync.
   ZERO literal hits on a regex-looking pattern retry once as a regex, with a
   `note:` line — 30% of empty greps were `\b`/`\.`/`.*` written for a regex.
   `regex_intent` is the ONE test for that. An empty `\|` branch (`\| *tee`) is
-  a literal pipe, never a match-all. `--exclude-path` and
+  a literal pipe, never a match-all; `\\|` (escaped backslash) never splits —
+  `bre_branches` is the ONE splitter. `--exclude-path` and
   `-w`/`-o`/`--no-tests`/`--full-lines`
   are plain filters; a miss under `--path` prints a one-line `— elsewhere:`
   summary (`--strict-path` off). An empty answer while the index lists files

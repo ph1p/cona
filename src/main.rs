@@ -68,6 +68,68 @@ fn dash_pattern_hint(err: &clap::Error) -> Option<String> {
 /// `--read-only`, would be written into the file as text. replace's flags move
 /// to just after `replace`, where clap reads them as flags: the same reading
 /// clap gave them before pairs took hyphens. After a `--` nothing moves.
+/// `cona grep -- '-> bool' --path src -c`: `--` guards a dash pattern, but
+/// clap reads every later token as a positional too, so `--path` became a
+/// second pattern. Grep's own flags (and the globals) after the pattern move
+/// back in front of `--`, a value-taking one with its value.
+fn hoist_grep_flags(mut args: Vec<String>) -> Vec<String> {
+    let Some(at) = args.iter().position(|a| a == "grep") else {
+        return args;
+    };
+    if !args[1..at].iter().all(|a| a.starts_with('-') || a == "nav") {
+        return args;
+    }
+    let Some(dd) = args[at..].iter().position(|a| a == "--").map(|i| at + i) else {
+        return args;
+    };
+    use clap::Args;
+    let known = clap_flags(cli::GrepArgs::augment_args(clap::Command::new("grep")));
+    let (mut moved, mut kept) = (Vec::new(), Vec::new());
+    let mut rest = args.split_off(dd + 1).into_iter();
+    kept.extend(rest.next()); // the pattern itself stays behind `--`
+    while let Some(a) = rest.next() {
+        let name = a.split_once('=').map_or(a.as_str(), |(n, _)| n);
+        match known.iter().find(|(f, _)| f == name) {
+            Some((_, takes)) => {
+                let inline = a.contains('=');
+                moved.push(a);
+                if *takes && !inline {
+                    moved.extend(rest.next());
+                }
+            }
+            None => kept.push(a),
+        }
+    }
+    let tail = args.pop(); // the `--`
+    args.extend(moved);
+    args.extend(tail);
+    args.extend(kept);
+    args
+}
+
+/// `sub`'s flags plus the globals, read off the clap surface so a new flag
+/// cannot drift out of a hand-kept list: (`--long` / `-s` spelling, whether it
+/// takes a value). Hidden short aliases count — `grep -E` is one.
+fn clap_flags(sub: clap::Command) -> Vec<(String, bool)> {
+    use clap::CommandFactory;
+    let cli = cli::Cli::command();
+    sub.get_arguments()
+        .chain(cli.get_arguments().filter(|a| a.is_global_set()))
+        .flat_map(|a| {
+            let v = a.get_action().takes_values();
+            let long = a.get_long().map(|l| format!("--{l}"));
+            let shorts = a
+                .get_short()
+                .into_iter()
+                .chain(a.get_all_short_aliases().unwrap_or_default());
+            long.into_iter()
+                .chain(shorts.map(|c| format!("-{c}")))
+                .map(|f| (f, v))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 fn hoist_replace_flags(mut args: Vec<String>) -> Vec<String> {
     let Some(at) = args
         .iter()
@@ -86,21 +148,14 @@ fn hoist_replace_flags(mut args: Vec<String>) -> Vec<String> {
         .iter()
         .position(|a| a == "--")
         .map_or(args.len(), |i| at + i);
-    // replace's own flags + the globals, off the clap surface so a new flag
-    // cannot drift out of the list; value-taking ones would lose their value
-    use clap::{Args, CommandFactory};
-    let replace = cli::ReplaceArgs::augment_args(clap::Command::new("replace"));
-    let cli = cli::Cli::command();
-    let mut flags: Vec<String> = replace
-        .get_arguments()
-        .chain(cli.get_arguments().filter(|a| a.is_global_set()))
-        .filter(|a| !a.get_action().takes_values())
-        .flat_map(|a| {
-            let long = a.get_long().map(|l| format!("--{l}"));
-            let short = a.get_short().map(|c| format!("-{c}"));
-            long.into_iter().chain(short)
-        })
-        .collect();
+    // value-taking flags would lose their value when moved
+    use clap::Args;
+    let mut flags: Vec<String> = clap_flags(cli::ReplaceArgs::augment_args(clap::Command::new(
+        "replace",
+    )))
+    .into_iter()
+    .filter_map(|(f, takes)| (!takes).then_some(f))
+    .collect();
     flags.extend(["--help".into(), "-h".into()]);
     // stable: flags first, pairs keep their order
     args[at + 1..end].sort_by_key(|a| !flags.contains(a));
@@ -108,16 +163,16 @@ fn hoist_replace_flags(mut args: Vec<String>) -> Vec<String> {
 }
 
 fn run() -> Result<()> {
-    let cli =
-        Cli::try_parse_from(hoist_replace_flags(std::env::args().collect())).unwrap_or_else(|e| {
-            match dash_pattern_hint(&e) {
-                Some(hint) => {
-                    eprintln!("{hint}");
-                    std::process::exit(2);
-                }
-                None => e.exit(),
-            }
-        });
+    let cli = Cli::try_parse_from(hoist_grep_flags(hoist_replace_flags(
+        std::env::args().collect(),
+    )))
+    .unwrap_or_else(|e| match dash_pattern_hint(&e) {
+        Some(hint) => {
+            eprintln!("{hint}");
+            std::process::exit(2);
+        }
+        None => e.exit(),
+    });
     if cli.read_only {
         db::set_read_only(true);
         if !read_only_command(&cli.cmd) {
@@ -154,7 +209,23 @@ fn run() -> Result<()> {
                 quiet,
                 watch,
                 session_start,
+                from_hook,
             } = a;
+            // PostToolUse after Edit/Write: the payload names the one file that
+            // changed. A whole-tree walk there cost ~0.4 s per edit on a 2.5k
+            // file repo (seconds on a cold cache) and blocks the agent.
+            let refreshed = if *from_hook {
+                indexer::refresh_from_hook(&root, std::io::stdin())
+            } else {
+                None
+            };
+            if let Some(done) = refreshed {
+                if let Ok(n @ 1..) = done {
+                    let ms = t0.elapsed().as_millis() as i64;
+                    db::log_usage(&root, "index", ms, n as i64, 0, 0);
+                }
+                return Ok(());
+            }
             if db::is_home_or_fs_root(&root) {
                 // A typed `cona index` in $HOME is deliberate: warn, then do
                 // it. The SessionStart hook fires unattended in whatever cwd
@@ -269,6 +340,22 @@ fn run() -> Result<()> {
             let mut out = String::new();
             let mut baseline = 0i64;
             let mut resolved: Vec<&str> = Vec::new();
+            // `show a,b` is the MCP list form typed at the CLI (seen in logs);
+            // no symbol name holds a comma, a call/selector `f(a,b)` aside.
+            let symbols: Vec<&str> = symbols
+                .iter()
+                .flat_map(|s| {
+                    let parts: Vec<&str> = if s.contains('(') {
+                        vec![s.as_str()]
+                    } else {
+                        s.split(',')
+                            .map(str::trim)
+                            .filter(|t| !t.is_empty())
+                            .collect()
+                    };
+                    parts
+                })
+                .collect();
             for (i, symbol) in symbols.iter().enumerate() {
                 let scoped = scoped_locator(path.as_deref(), symbol);
                 match cmd_show(
@@ -1296,5 +1383,30 @@ mod hoist_tests {
         );
         let grep = v(&["cona", "grep", "x", "--json"]);
         assert_eq!(hoist_replace_flags(grep.clone()), grep);
+    }
+
+    #[test]
+    fn grep_flags_after_a_guarded_pattern_move_before_the_guard() {
+        use super::hoist_grep_flags;
+        assert_eq!(
+            hoist_grep_flags(v(&[
+                "cona", "grep", "--", "-> bool", "--path", "src", "-c", "other", "--json"
+            ])),
+            v(&["cona", "grep", "--path", "src", "-c", "--json", "--", "-> bool", "other"])
+        );
+        assert_eq!(
+            hoist_grep_flags(v(&["cona", "nav", "grep", "--", "-x", "--path=src"])),
+            v(&["cona", "nav", "grep", "--path=src", "--", "-x"])
+        );
+        // hidden short alias (`-E` = --regex) is a grep flag too
+        assert_eq!(
+            hoist_grep_flags(v(&["cona", "grep", "--", "-a|-b", "-E"])),
+            v(&["cona", "grep", "-E", "--", "-a|-b"])
+        );
+        // no guard, or not grep: untouched
+        let plain = v(&["cona", "grep", "x", "--path", "src"]);
+        assert_eq!(hoist_grep_flags(plain.clone()), plain);
+        let show = v(&["cona", "show", "--", "grep", "--path", "x"]);
+        assert_eq!(hoist_grep_flags(show.clone()), show);
     }
 }

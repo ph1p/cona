@@ -478,7 +478,8 @@ pub(super) fn claude_hooks(settings_path: &Path, install: bool) -> Result<bool> 
     let mut root = load_settings(settings_path, "the hook")?;
     // Quoted: hooks run through a shell, and a path with spaces would break.
     let exe = crate::install::sh_quote(&agent_exe());
-    let index_cmd = format!("{exe} index --quiet");
+    // --from-hook: refresh just the edited file named in the payload
+    let index_cmd = format!("{exe} index --quiet --from-hook");
     // SessionStart also emits a repo-orientation block (main.rs
     // session_start_context). Its marker stays the shared "index --quiet"
     // substring so reconcile/uninstall match it (and self-heal an older plain
