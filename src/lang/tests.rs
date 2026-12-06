@@ -1,4 +1,4 @@
-use super::{detect_src, extract_symbols, param_count, shebang_lang};
+use super::{detect_lang, detect_src, extract_symbols, param_count, shebang_lang};
 
 #[test]
 fn xml_elements_are_named_by_tag_and_identifying_child() {
@@ -29,6 +29,9 @@ fn xml_elements_are_named_by_tag_and_identifying_child() {
     assert!(names.contains(&"build"), "{names:?}");
     // nesting is walked (is_container), not just top level
     assert!(names.contains(&"plugins"), "{names:?}");
+    // the root takes its own identifying child too
+    assert!(names.contains(&"project#demo"), "{names:?}");
+    assert_eq!(detect_lang("pom.xml"), Some("xml"));
 }
 
 #[test]

@@ -398,7 +398,7 @@ fn dart_classes_methods_enums() {
     assert!(quals.iter().any(|q| q == "baz"), "{quals:?}");
     assert!(quals.iter().any(|q| q == "E"), "{quals:?}");
     assert!(quals.iter().any(|q| q == "M.m"), "{quals:?}");
-    assert!(lang::is_type_kind("mixin"));
+    assert!(lang::TYPE_KINDS.contains(&"mixin"));
     assert_eq!(lang::detect_lang("main.dart"), Some("dart"));
 }
 
@@ -672,22 +672,6 @@ fn ref_lines_semantic_vs_textual_fallback() {
         lang::ref_lines(None, "retargeted target2 target", "target"),
         vec![1]
     );
-}
-
-#[test]
-fn xml_elements_named_by_identifying_child() {
-    let src = "<project>\n  <artifactId>demo</artifactId>\n  <profiles>\n    <profile>\n      <id>with-frontend-build</id>\n    </profile>\n  </profiles>\n</project>\n";
-    let quals = quals("xml", src);
-    // the tag alone is not addressable in a POM — every <profile> looks alike,
-    // so the identifying child is folded into the name with a `#` separator
-    assert!(
-        quals
-            .iter()
-            .any(|q| q.ends_with("profile#with-frontend-build")),
-        "{quals:?}"
-    );
-    assert!(quals.iter().any(|q| q == "project#demo"), "{quals:?}");
-    assert_eq!(lang::detect_lang("pom.xml"), Some("xml"));
 }
 
 #[test]

@@ -425,10 +425,6 @@ pub const TYPE_KINDS: &[&str] = &[
     "mixin",
 ];
 
-pub fn is_type_kind(kind: &str) -> bool {
-    TYPE_KINDS.contains(&kind)
-}
-
 pub fn is_callable_kind(kind: &str) -> bool {
     matches!(kind, "fn" | "fn*" | "def" | "method" | "member")
 }
