@@ -637,12 +637,16 @@ fn deny(root: &Path, cmd: &str, target: &str, reason: &str) -> Result<()> {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
-            "permissionDecisionReason": reason,
+            "permissionDecisionReason": format!("{DENY_PREFIX}{reason}"),
         }
     });
     println!("{}", serde_json::to_string(&out)?);
     Ok(())
 }
+
+/// Claude Code renders every deny as "PreToolUse:<Tool> hook error: <reason>".
+/// The prefix tells the agent (and the user reading along) that nothing failed.
+const DENY_PREFIX: &str = "Not an error — cona redirect. ";
 
 /// Let the call proceed with a hint attached. Deliberately NO
 /// permissionDecision: "allow" would bypass the permission system (silently
