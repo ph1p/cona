@@ -29,8 +29,9 @@ build.rs archives. rustc 1.95.
 
 **Supply-chain rule:** `Cargo.lock` avoids releases <7 days old. After
 `cargo update` (root AND `src/resolve-helper`), roll back via
-`cargo update -p <crate> --precise <older>`, then `cargo test`. A yanked older
-version is the one exception.
+`cargo update -p <crate> --precise <older>`, then `cargo test` and
+`cargo audit` (+ `--file src/resolve-helper/Cargo.lock`). Exceptions: the older
+version is yanked, or a RUSTSEC advisory needs the newer one.
 
 ## Commits & Releases
 
