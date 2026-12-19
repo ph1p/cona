@@ -10,13 +10,13 @@ use crate::db;
 use std::path::Path;
 
 /// Compact variant for CLAUDE.md / AGENTS.md / rule files.
-pub const GUIDE_MD: &str = r#"## cona — code navigation (use FIRST, not as fallback)
+pub const GUIDE_MD: &str = r#"## cona — code navigation (use first, not as a fallback)
 
-In a cona-indexed repo, cona IS how you read and search code. It reads one
+In a cona-indexed repo, use cona to read and search code. It reads one
 symbol instead of a whole file and searches only indexed code (no deps, no
 build output), so it replaces the generic read-the-file / grep-the-tree habit:
 
-- Need ONE function/class/method → `cona show <Sym>`, or `cona context <Sym>`
+- Need one function/class/method → `cona show <Sym>`, or `cona context <Sym>`
   for source + callees + call sites. Do not read a whole file for one symbol.
 - Searching for an identifier (definition, call site, usage) →
   `cona grep <name>` / `cona refs <Name>`. Do not run plain grep/rg over

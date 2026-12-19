@@ -615,19 +615,19 @@ fn each_csv(
 /// the coarse→fine workflow. Kept compact — it is injected every session.
 const MCP_INSTRUCTIONS: &str = "\
 This project is indexed by cona, a symbol-level code-navigation server. \
-Use these tools as your DEFAULT way to read and search code. Do NOT read whole \
+Use these tools as your default way to read and search code. Do not read whole \
 files or run plain text/regex search to locate or inspect code when a cona \
 tool answers the question — it returns the same answer for a fraction of the tokens.
 
 Instead of reading a file → outline <file> (its symbols), then show <Symbol> \
-for the ONE symbol you need. Instead of grep/ripgrep → grep <pattern> \
+for the one symbol you need. Instead of grep/ripgrep → grep <pattern> \
 (code-only) or refs <Name> (semantic usage sites). Instead of skimming to \
 understand a symbol → context <Symbol> (source + callees + call sites).
 
 Typical flow, coarse to fine — pull the smallest slice that answers the question:
   1. tree (rank=true) — orient in an unknown codebase (symbols by reference fan-in)
   2. outline <file> — every symbol in a file with line ranges
-  3. show <Symbol> — the source of exactly ONE symbol (not the whole file)
+  3. show <Symbol> — the source of exactly one symbol (not the whole file)
   4. context <Symbol> — that symbol plus its callee signatures and call sites
 
 The tools listed here are the core set. Call `more` once to unlock fourteen \

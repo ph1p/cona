@@ -1,6 +1,6 @@
 ---
 name: cona
-description: Token-efficient code navigation. Use INSTEAD of reading whole files or grep when you need to locate, inspect, or edit specific functions/classes in a codebase.
+description: Token-efficient code navigation. Use instead of reading whole files or grep when you need to locate, inspect, or edit specific functions/classes in a codebase.
 ---
 
 # cona — navigate code by symbols, not by reading files
@@ -9,13 +9,13 @@ description: Token-efficient code navigation. Use INSTEAD of reading whole files
 
 ```
 cona outline <file>        # every symbol in the file + exact line ranges
-cona show <Sym>            # print ONLY that symbol's source
-cona context <Sym>         # its source + what it calls + who calls it, in ONE call
+cona show <Sym>            # print only that symbol's source
+cona context <Sym>         # its source + what it calls + who calls it, in one call
 cona grep <text>           # full-text over code; each hit labelled with its symbol
 ```
 
-**The bright line:** reading a whole file over ~100 lines to understand ONE function is
-always the wrong move — `outline` then `show`. Two cheap calls beat one expensive read.
+**The bright line:** reading a whole file over ~100 lines to understand one function is
+the wrong move — `outline` then `show`. Two cheap calls beat one expensive read.
 A full read is right only when you genuinely need the whole file (about to rewrite it) —
 that goes for a `Read` tool call and for `cat`/`sed -n '1,$p'` in a shell alike.
 
