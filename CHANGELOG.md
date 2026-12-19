@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.19](https://github.com/ph1p/cona/compare/v0.1.18...v0.1.19) - 2026-12-19
+
+### Fixed
+
+- *(prompts)* drop caps emphasis in agent guidance
+
 ## [0.1.18](https://github.com/ph1p/cona/compare/v0.1.17...v0.1.18) - 2026-12-11
 
 ### Fixed
